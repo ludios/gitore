@@ -13,7 +13,7 @@ pub struct Paths<'a> {
 
 fn main() {
     if let Err(e) = run() {
-        eprintln!("An error occurred within the rgit build script:\n\n{:?}", e);
+        eprintln!("An error occurred within the gitore build script:\n\n{:?}", e);
         std::process::exit(1);
     }
 }

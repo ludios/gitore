@@ -1,8 +1,8 @@
-# rgit
+# gitore
+
+![gitore](gitore.png)
 
 ## Introduction
-
-[See it in action!](https://git.inept.dev/)
 
 A gitweb/cgit-like interface for the modern age. Written in Rust using Axum, gitoxide, Askama and RocksDB.
 
@@ -19,9 +19,6 @@ Includes a dark mode for late night committing.
   - [Configuration](#configuration)
     - [Repository Description](#repository-description)
     - [Repository Owner](#repository-owner)
-  - [NixOS](#nixos)
-  - [Docker](#docker)
-    - [Docker Compose](#docker-compose)
 - [Contributing](#contributing)
 - [License](#license)
 - [Troubleshooting](#troubleshooting)
@@ -58,32 +55,12 @@ Once you have Rust and Cargo installed, you can proceed with setting up and runn
 
 [Git on the Server documentation]: https://git-scm.com/book/en/v2/Git-on-the-Server-Getting-Git-on-a-Server
 
-### Installation
-
-#### Cargo (automatic)
-
-```shell
-cargo install --git https://github.com/w4/rgit
-```
-
-#### From Source (manually)
-
-Clone the repository and build:
-
-```shell
-git clone https://github.com/w4/rgit.git
-cd rgit
-cargo build --release
-```
-
-The rgit binary will be found in the `target/release` directory.
-
 ### Usage
 
-To get up and running quickly, run rgit with the following:
+To get up and running quickly, run gitore with the following:
 
 ```shell
-rgit [::]:3333 /path/to/my-bare-repos -d /tmp/rgit-cache.db
+gitore [::]:3333 /path/to/my-bare-repos -d /tmp/gitore-cache.db
 ```
 
 **Notes:**
@@ -107,83 +84,17 @@ To assign an owner to a repository, edit the file named `config` inside the bare
 
 Replace `Al Gorithm` with the desired owner's name.
 
-### NixOS
-
-Running rgit on NixOS is straightforward, simply import the module into your `flake.nix`
-and use the provided service:
-
-```nix
-{
-  inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-23.05";
-
-    rgit = {
-      url = "github:w4/rgit";
-      inputs.nixpkgs = "nixpkgs";
-    };
-  };
-
-  outputs = { nixpkgs, ... }: {
-    nixosConfigurations.mySystem = nixpkgs.lib.nixosSystem {
-      modules = [
-        rgit.nixosModules.default
-        {
-          services.rgit = {
-            enable = true;
-            bindAddress = "[::]:3333";
-            dbStorePath = "/tmp/rgit.db";
-            repositoryStorePath = "/path/to/my-bare-repos";
-          };
-        }
-        ...
-      ];
-    };
-  };
-}
-```
-
 ### Docker
 
-Running rgit in Docker is straightforward. Follow these steps, ensuring that your repository directory is correctly mounted:
+Running gitore in Docker is straightforward. Follow these steps, ensuring that your repository directory is correctly mounted:
 
 ```shell
 docker run --mount type=bind,source=/path/to/my-bare-repos,target=/git \
   --user $UID:$GID \
-  -it ghcr.io/w4/rgit:main
+  -it codeberg.org/kallisti5/gitore:latest
 ```
 
 **Note**: Replace `$UID` and `$GID` with the UID and GID of the user that owns the directory containing your repositories. If these values are incorrect, errors will occur. Learn how to find the UID of a user [here](https://linuxhandbook.com/uid-linux/).
-
-#### Docker Compose
-
-An example `docker-compose.yml` is provided for those who prefer using Compose. To configure
-the UID and GID, the user can be specified in `docker-compose.override.yml`.
-
-An example override file has been has been provided with the repository. To use it, remove the
-`.example` extension from `docker-compose.override.yml.example`, and adjust the UID and GID to
-match the user that owns the directory containing your repositories.
-
-To configure automatic refresh in Docker, an environment variable is also provided.
-
-```yml
-version: '3'
-services:
-  rgit:
-    image: ghcr.io/w4/rgit:main
-    command:
-      - "[::]:8000"
-      - /git
-      - -d /tmp/rgit-cache.db
-    volumes:
-      - /volume/git:/git
-    ports:
-      - 8000:8000
-    environment:
-      - REFRESH_INTERVAL=5m
-    restart: unless-stopped
-```
-
-Afterwards, bring up the container with `docker-compose up` to make sure everything works.
 
 ## Contributing
 
@@ -191,7 +102,7 @@ Pull requests are welcome via GitHub or [`git-send-email`](https://git-scm.com/d
 
 ## License
 
-rgit is licensed under the [WTFPL](LICENSE).
+gitore is licensed under the [WTFPL](LICENSE).
 
 ## Troubleshooting
 
@@ -223,7 +134,7 @@ repository path '/git/path/to/my/repository.git/' is not owned by the current us
 ```
 
 **Solution:**
-Ensure that the user launching `rgit` or the Docker container has the same permissions as the user that owns the repositories directory.
+Ensure that the user launching `gitore` or the Docker container has the same permissions as the user that owns the repositories directory.
 
 ### Application Usage
 

@@ -1,15 +1,13 @@
 [package]
-name = "rgit"
+name = "gitore"
 description = "A gitweb/cgit-like interface"
 version = "0.1.5"
 edition = "2024"
-authors = ["Jordan Doyle <jordan@doyle.la>"]
+authors = ["Jordan Doyle <jordan@doyle.la>", "Alexander von Gluck <alex@terarocket.io>"]
 license = "WTFPL"
 
 [workspace]
 members = ["tree-sitter-grammar-repository"]
-
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
 anyhow = "1.0"
