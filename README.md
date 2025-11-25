@@ -102,7 +102,9 @@ Pull requests are welcome via GitHub or [`git-send-email`](https://git-scm.com/d
 
 ## License
 
-gitore is licensed under the [WTFPL](LICENSE).
+* gitore is licensed under the [MIT](LICENSE).
+* gitore is originally based on [rgit](https://github.com/w4/rgit), released under the [WTFPL](https://github.com/w4/rgit/blob/main/LICENSE)
+  * Per the terms of the WTFPL license, gitore was relicensed under the more well known MIT.
 
 ## Troubleshooting
 

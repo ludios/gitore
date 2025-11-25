@@ -4,7 +4,7 @@ description = "A gitweb/cgit-like interface"
 version = "0.1.5"
 edition = "2024"
 authors = ["Jordan Doyle <jordan@doyle.la>", "Alexander von Gluck <alex@terarocket.io>"]
-license = "WTFPL"
+license = "MIT"
 
 [workspace]
 members = ["tree-sitter-grammar-repository"]
