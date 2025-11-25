@@ -235,7 +235,7 @@ fn branch_index_update(
     force_reindex: bool,
     submodules: &BTreeMap<PathBuf, Url>,
 ) -> Result<(), anyhow::Error> {
-    info!("Refreshing indexes");
+    info!("{}: Refreshing indexes", reference.name().shorten());
 
     let commit_tree = db_repository.commit_tree(db.clone(), reference.name().as_bstr().to_str()?);
 
@@ -247,7 +247,7 @@ fn branch_index_update(
 
     let latest_indexed = if let Some(latest_indexed) = commit_tree.fetch_latest_one()? {
         if commit.id().as_bytes() == latest_indexed.get().hash.as_slice() {
-            info!("No commits since last index");
+            info!("{}: No changes since last index", reference.name().shorten());
             return Ok(());
         }
 
@@ -285,8 +285,8 @@ fn branch_index_update(
 
             seen = true;
 
-            if ((i + 1) % 25_000) == 0 {
-                info!("{} commits ingested", i + 1);
+            if ((i + 1) % 10_000) == 0 {
+                info!("{}: {} commits ingested", reference.name().shorten(), i + 1);
             }
 
             let commit = rev.object()?;
@@ -312,7 +312,7 @@ fn branch_index_update(
     }
 
     if !seen && !force_reindex {
-        warn!("Detected converged history, forcing reindex");
+        warn!("{}: Detected converged history, forcing reindex", reference.name().shorten());
 
         return branch_index_update(
             reference,
