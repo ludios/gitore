@@ -73,7 +73,7 @@ impl TryFrom<SignatureRef<'_>> for Author {
         Ok(Self {
             name: author.name.to_string(),
             email: author.email.to_string(),
-            time: (author.time.seconds, author.time.offset),
+            time: (author.time()?.seconds, author.time()?.offset),
         })
     }
 }

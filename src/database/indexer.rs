@@ -134,8 +134,8 @@ fn find_last_committed_time(repo: &gix::Repository) -> Result<OffsetDateTime, an
         };
 
         let committer = commit.committer()?;
-        let offset = UtcOffset::from_whole_seconds(committer.time.offset).unwrap_or(UtcOffset::UTC);
-        let committed_time = OffsetDateTime::from_unix_timestamp(committer.time.seconds)
+        let offset = UtcOffset::from_whole_seconds(committer.time()?.offset).unwrap_or(UtcOffset::UTC);
+        let committed_time = OffsetDateTime::from_unix_timestamp(committer.time()?.seconds)
             .unwrap_or(OffsetDateTime::UNIX_EPOCH)
             .to_offset(offset);
         timestamp = timestamp.max(committed_time);
@@ -370,7 +370,7 @@ impl PathVisitorHandler for TreeHasherVisitor<'_> {
         path: &BStr,
     ) -> gix::traverse::tree::visit::Action {
         self.hasher.update(path);
-        self.hasher.update(&entry.mode.to_ne_bytes());
+        self.hasher.update(&entry.mode.value().to_ne_bytes());
         gix::traverse::tree::visit::Action::Continue
     }
 }
@@ -437,7 +437,7 @@ impl PathVisitorHandler for TreeItemIndexerVisitor<'_> {
         }
 
         TreeItem {
-            mode: entry.mode.0,
+            mode: entry.mode.value(),
             kind,
         }
         .insert(

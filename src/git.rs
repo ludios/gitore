@@ -449,7 +449,7 @@ impl PathVisitorHandler for ArchivalVisitor<'_> {
         }
         header.set_size(blob.data.len() as u64);
         #[allow(clippy::cast_sign_loss)]
-        header.set_mode(entry.mode().0.into());
+        header.set_mode(entry.mode().value().into());
         header.set_cksum();
 
         if let Err(error) = self.archive.append(&header, blob.data.as_slice()) {
@@ -630,7 +630,7 @@ impl<'a> TryFrom<SignatureRef<'a>> for CommitUser<'a> {
         Ok(CommitUser {
             name: v.name,
             email: v.email,
-            time: (v.time.seconds, v.time.offset),
+            time: (v.time()?.seconds, v.time()?.offset),
             // time: OffsetDateTime::from_unix_timestamp(v.time.seconds)?
             //     .to_offset(UtcOffset::from_whole_seconds(v.time.offset)?),
         })
