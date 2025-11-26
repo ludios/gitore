@@ -13,8 +13,6 @@ use gix::{
     bstr::{BStr, ByteSlice},
     objs::tree::EntryKind,
     refs::Category,
-    revision::walk::Sorting,
-    traverse::commit::simple::CommitTimeOrder,
     url::Scheme,
 };
 
@@ -264,8 +262,7 @@ fn branch_index_update(
     let mut seen = false;
     let mut i = 0;
 
-    let sorting = Sorting::ByCommitTime(CommitTimeOrder::OldestFirst);
-    let revwalk_iter = git_repository.rev_walk([commit.id()]).sorting(sorting).all()?;
+    let revwalk_iter = git_repository.rev_walk([commit.id()]).all()?;
     for revwalk in revwalk_iter {
         for revs in &revwalk.into_iter().chunks(250) {
             if ((i + 1) % 5_000) == 0 {
