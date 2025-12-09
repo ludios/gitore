@@ -551,11 +551,15 @@ fn tag_index_update(
         None
     };
 
-    if let Ok(tag) = reference.peel_to_tag() {
-        info!("Inserting newly discovered tag to index");
-
-        Tag::new(tag.tagger()?, tree_id)?.insert(tag_tree, tag_name)?;
-    }
+    match reference.peel_to_tag() {
+        Ok(tag) => {
+            info!("{}: Indexing newly discovered tag", tag_name);
+            Tag::new(tag.tagger()?, tree_id)?.insert(tag_tree, tag_name)?;
+        },
+        Err(e) => {
+            warn!("{}: Unable to peel ref to tag: {}", tag_name, e);
+        }
+    };
 
     Ok(())
 }
