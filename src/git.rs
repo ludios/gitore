@@ -982,7 +982,7 @@ impl<F: DiffFormatter + Callback> DiffBuilder<'_, F> {
         let new_path = if prep.new.id.is_null() {
             Cow::Borrowed("/dev/null")
         } else {
-            Cow::Owned(format!("a/{}", prep.new.rela_path))
+            Cow::Owned(format!("b/{}", prep.new.rela_path))
         };
 
         match prep.operation {
