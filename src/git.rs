@@ -14,6 +14,7 @@ use gix::{
     traverse::tree::visit::Action,
 };
 use itertools::Either;
+use linkify::{LinkFinder, LinkKind};
 use moka::future::Cache;
 use std::{
     borrow::Cow,
@@ -32,11 +33,50 @@ use time::{OffsetDateTime, UtcOffset};
 use tracing::{error, instrument, warn};
 use yoke::{Yoke, Yokeable};
 
+
 use crate::{
     methods::filters::DisplayHexBuffer,
     syntax_highlight::{ComrakHighlightAdapter, FileIdentifier, format_file, format_file_inner},
     unified_diff_builder::{Callback, UnifiedDiffBuilder},
 };
+
+/// Escape essential html
+fn escape(text: &str, dest: &mut Vec<u8>) {
+    for c in text.bytes() {
+        match c {
+            b'&' => dest.extend_from_slice(b"&amp;"),
+            b'<' => dest.extend_from_slice(b"&lt;"),
+            b'>' => dest.extend_from_slice(b"&gt;"),
+            b'"' => dest.extend_from_slice(b"&quot;"),
+            b'\'' => dest.extend_from_slice(b"&#39;"),
+            _ => dest.push(c),
+        }
+    }
+}
+
+/// Find links in a BStr, make them clickable
+pub fn linkify(text: &BStr) -> BString {
+    let mut link_finder = LinkFinder::new();
+    link_finder.url_must_have_scheme(true);
+
+    let mut bytes = Vec::new();
+    for span in link_finder.spans(&text.to_string()) {
+        match span.kind() {
+            Some(LinkKind::Url) => {
+                let url = span.as_str().to_string();
+                bytes.extend_from_slice(b"<a href=\"");
+                escape(&url, &mut bytes);
+                bytes.extend_from_slice(b"\" target=\"_blank\">");
+                escape(span.as_str(), &mut bytes);
+                bytes.extend_from_slice(b"</a>");
+            },
+            _ => {
+                escape(span.as_str(), &mut bytes);
+            }
+        }
+    }
+    bytes.into()
+}
 
 type ReadmeCacheKey = (PathBuf, Option<Arc<str>>);
 
@@ -700,7 +740,6 @@ impl<T: Copy> SmallVec<T> {
 impl<'a> CommitInner<'a> {
     pub fn new(commit: gix::worktree::object::CommitRef<'a>, oid: [u8; 20]) -> Result<Self> {
         let message = commit.message();
-
         Ok(CommitInner {
             author: CommitUser::try_from(commit.author)?,
             committer: CommitUser::try_from(commit.committer)?,
@@ -752,6 +791,10 @@ impl CommitInner<'_> {
 
     pub fn body(&self) -> &BStr {
         self.body
+    }
+
+    pub fn body_html_links(&self) -> BString {
+        linkify(self.body)
     }
 }
 

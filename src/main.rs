@@ -92,6 +92,9 @@ pub struct Args {
     /// Configures the request timeout.
     #[clap(long, env="REQUEST_TIMEOUT", default_value_t = Duration::from_secs(10).into())]
     request_timeout: humantime::Duration,
+    /// Configure an optional bug tracker prefix URL to link ticket numbers to (#XYZ)
+    #[clap(long, env="BUG_TRACKER_PREFIX")]
+    bug_tracker_prefix: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]

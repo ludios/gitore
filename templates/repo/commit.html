@@ -45,7 +45,7 @@
 </div>
 
 <h2>{{ commit.get().summary() }}</h2>
-<pre>{{ commit.get().body() }}</pre>
+<pre>{{ commit.get().body_html_links()|escape("none") }}</pre>
 
 <h3>Diff</h3>
 <pre class="diff">{{ commit.diff_stats|safe }}
