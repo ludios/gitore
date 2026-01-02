@@ -39,6 +39,10 @@ pub fn run(scan_path: &Path, repository_list: Option<&Path>, db: &Arc<rocksdb::D
 
     info!("Starting index update");
 
+	// TODO: Somewhere in here, we need to check repo.objects.store_ref().metrics().unused_slots
+	// for each repository, and close / reopen the repo with gixoxide to avoid running out of available
+	// slots. See codeberg.org/kallisti5/gitore/issues/22.
+
     update_repository_metadata(scan_path, repository_list, db);
     update_repository_reflog(scan_path, db.clone());
     update_repository_tags(scan_path, db.clone());
@@ -604,6 +608,19 @@ fn get_relative_path<'a>(relative_to: &Path, full_path: &'a Path) -> Option<&'a 
     full_path.strip_prefix(relative_to).ok()
 }
 
+/// Helps reduce the frequency of repo reopens to enlarge slots in gitoxide
+/// see https://github.com/GitoxideLabs/gitoxide/issues/1788
+fn gix_open_options() -> gix::open::Options {
+	gix::open::Options::default()
+		.object_store_slots(
+			gix::odb::store::init::Slots::AsNeededByDiskState {
+				multiplier: 1.5,
+				minimum: 512,
+			}
+		)
+		.open_path_as_is(true)
+}
+
 fn discover_repositories(
     current: &Path,
     repository_list: Option<&Path>,
@@ -651,7 +668,7 @@ fn discover_repositories(
     };
 
     for dir in dirs {
-        match gix::open_opts(&dir, gix::open::Options::default().open_path_as_is(true)) {
+        match gix::open_opts(&dir, gix_open_options()) {
             Ok(mut repo) => {
                 repo.object_cache_size(10 * 1024 * 1024);
                 discovered_repos.push((dir, repo));
