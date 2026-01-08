@@ -175,6 +175,11 @@ fn parse_uri(uri: &str) -> ParsedUri<'_> {
             uri,
             child_path: None,
         },
+        Some("summary") => ParsedUri {
+            action: HandlerAction::Summary,
+            uri,
+            child_path: None,
+        },
         Some(_) => {
             static TREE_FINDER: LazyLock<memchr::memmem::Finder> =
                 LazyLock::new(|| memchr::memmem::Finder::new(b"/tree/"));
