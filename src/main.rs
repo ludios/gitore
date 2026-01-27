@@ -223,6 +223,10 @@ async fn main() -> Result<(), anyhow::Error> {
             "/favicon.ico",
             get(static_favicon(include_bytes!("../statics/favicon.ico"))),
         )
+        .route(
+            "/robots.txt",
+            get(format!("User-agent: *\nContent-Usage: ai=n\nDisallow: /\nDisallowAITraining: /\n"))
+        )
         .fallback(methods::repo::service)
         .layer(TimeoutLayer::new(args.request_timeout.into()))
         .layer(layer_fn(LoggingMiddleware))
