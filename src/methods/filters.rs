@@ -33,8 +33,13 @@ pub fn branch_query(branch: Option<&str>) -> String {
 }
 
 pub fn timeago(s: impl Into<Timestamp>) -> Result<String, askama::Error> {
-    Ok(timeago::Formatter::new()
-        .convert((OffsetDateTime::now_utc() - s.into().0).try_into().unwrap()))
+    let timestamp = s.into();
+    let now = OffsetDateTime::now_utc();
+    let duration = (now - timestamp.0)
+        .try_into()
+        .unwrap_or_else(|_| std::time::Duration::from_secs(0));
+
+    Ok(timeago::Formatter::new().convert(duration))
 }
 
 pub fn file_perms(s: u16) -> Result<String, askama::Error> {
