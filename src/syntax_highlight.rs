@@ -163,6 +163,20 @@ pub enum FileIdentifier<'a> {
     Token(&'a str),
 }
 
+fn render_line_prefix(tag: bool, line_number: usize) -> String {
+    if !tag {
+        return "".to_string();
+    }
+    format!("<span class='lnb'><a id='n{0}' href='#n{0}'>{0}</a></span><code>", line_number)
+}
+
+fn render_line_suffix(tag: bool, line_number: usize) -> String {
+    if !tag {
+        return "\n".to_string();
+    }
+    "</code>\n".to_string()
+}
+
 pub fn format_file(content: &str, identifier: FileIdentifier<'_>) -> anyhow::Result<String> {
     let mut out = String::new();
     format_file_inner(&mut out, content, identifier, true)?;
@@ -180,19 +194,17 @@ pub fn format_file_inner(
         FileIdentifier::Token(v) => fetch_highlighter_config_by_token(v),
     };
 
-    let line_prefix = if code_tag { "<code>" } else { "" };
-    let line_suffix = if code_tag { "</code>\n" } else { "\n" };
-
     let Some(config) = config else {
-        for line in content.lines() {
-            out.push_str(line_prefix);
+        for (i, line) in content.lines().enumerate() {
+            out.push_str(&render_line_prefix(code_tag, i));
             v_htmlescape::b_escape(line.as_bytes(), out);
-            out.push_str(line_suffix);
+            out.push_str(&render_line_suffix(code_tag, i));
         }
 
         return Ok(());
     };
 
+    let mut line_number = 0;
     HIGHLIGHTER.with_borrow_mut(|highlighter| {
         highlighter.parser().reset();
 
@@ -210,9 +222,10 @@ pub fn format_file_inner(
                 );
 
                 for line in content.lines() {
-                    out.push_str(line_prefix);
+                    line_number = line_number + 1;
+                    out.push_str(&render_line_prefix(code_tag, line_number));
                     v_htmlescape::b_escape(line.as_bytes(), out);
-                    out.push_str(line_suffix);
+                    out.push_str(&render_line_suffix(code_tag, line_number));
                 }
 
                 return Ok(());
@@ -220,11 +233,13 @@ pub fn format_file_inner(
         };
 
         let mut tag_open = true;
-        out.push_str(line_prefix);
+        line_number = line_number + 1;
+        out.push_str(&render_line_prefix(code_tag, line_number));
 
         while let Some(span) = spans.next().transpose()? {
             if !tag_open {
-                out.push_str(line_prefix);
+                line_number = line_number + 1;
+                out.push_str(&render_line_prefix(code_tag, line_number));
                 tag_open = true;
             }
 
@@ -234,15 +249,15 @@ pub fn format_file_inner(
 
                     for (i, line) in content.lines().enumerate() {
                         if i != 0 {
-                            out.push_str(line_suffix);
-                            out.push_str(line_prefix);
+                            out.push_str(&render_line_suffix(code_tag, line_number));
+                            line_number = line_number + 1;
+                            out.push_str(&render_line_prefix(code_tag, line_number));
                         }
-
                         v_htmlescape::b_escape(line.as_bytes(), out);
                     }
 
                     if content.ends_with('\n') {
-                        out.push_str(line_suffix);
+                        out.push_str(&render_line_suffix(code_tag, line_number));
                         tag_open = false;
                     }
                 }
@@ -260,7 +275,7 @@ pub fn format_file_inner(
         }
 
         if tag_open {
-            out.push_str(line_suffix);
+            out.push_str(&render_line_suffix(code_tag, line_number));
         }
 
         Ok::<_, anyhow::Error>(())

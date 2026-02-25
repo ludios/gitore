@@ -1,11 +1,24 @@
 @import 'colours';
 
+span.lnb {
+  border-right: 1px solid black;
+  background-color: rgba(0,0,0,0.05);
+  @media (prefers-color-scheme: dark) {
+    border-right: 1px solid white;
+    background-color: rgba(255,255,255,0.05);
+  }
+  width: 3.5em;
+  text-align: right;
+  display: inline-block;
+  padding-right: .5em;
+  margin-right: .5em;
+}
+
 pre {
   height: 100%;
   width: 100%;
   margin: 0;
   overflow: auto;
-  counter-reset: line;
 
   &.h2-first-line {
     &::first-line {
@@ -16,18 +29,16 @@ pre {
   }
 
   code {
-    counter-increment: line;
-
     @media (prefers-color-scheme: dark) {
       color: #abb2bf;
     }
 
     &::before {
-      content: counter(line);
       display: inline-block;
       width: 2em;
       padding: 0 1em 0.3em 0;
       margin-right: .5em;
+      margin-left: .5em;
       color: $asideColour;
       -webkit-user-select: none;
     }
