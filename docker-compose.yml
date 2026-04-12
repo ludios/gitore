@@ -10,4 +10,5 @@ services:
       - REFRESH_INTERVAL=5m
       - DB_STORE=/tmp/rgit.db
       - SCAN_PATH=/git
+      - BIND_ADDRESS="[::]:8000"
     restart: unless-stopped
