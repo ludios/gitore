@@ -14,8 +14,8 @@ use quote::{format_ident, quote};
 use serde::Deserialize;
 use threadpool::ThreadPool;
 
-const GRAMMAR_REPOSITORY_URL: &str = "https://github.com/JordanForks/helix";
-const GRAMMAR_REPOSITORY_REF: &str = "1603715cc91bf6fdffb4aedfb5b76fb69fd10e28";
+const GRAMMAR_REPOSITORY_URL: &str = "https://github.com/helix-editor/helix";
+const GRAMMAR_REPOSITORY_REF: &str = "eb49c5e4e07b4d7c63b88371d3a6e542a140c6b3";
 const GRAMMAR_REPOSITORY_CONFIG_PATH: &str = "languages.toml";
 
 static BLACKLISTED_MODULES: &[&str] = &[
@@ -27,6 +27,11 @@ static BLACKLISTED_MODULES: &[&str] = &[
     "mint",
     "hare",
     "wren",
+    "bovex",
+    "qmv",
+    // requires conflicting highlighter
+    "gjs",
+    "gts",
     // doesn't compile on macos
     "gemini",
 ];
@@ -42,6 +47,8 @@ static BLACKLISTED_FOR_STATIC_LINKING: &[&str] = &[
     "v",
     "unison",
     "llvm",
+    "glimmer-javascript",
+    "glimmer-typescript",
 ];
 
 fn main() -> anyhow::Result<()> {
