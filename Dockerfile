@@ -9,5 +9,6 @@ RUN cargo install --path .
 ### Release Stage
 
 FROM docker.io/debian:trixie
+RUN apt-get update && apt-get install -y git && apt-get clean
 COPY --from=builder /usr/local/cargo/bin/gitore /usr/local/bin/gitore
 ENTRYPOINT ["/usr/local/bin/gitore"]
