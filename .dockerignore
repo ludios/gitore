@@ -1,1 +1,10 @@
-target
+*
+!build.rs
+!Cargo.lock
+!Cargo.toml
+!deny.toml
+!src
+!statics
+!templates
+!themes
+!tree-sitter-grammar-repository
