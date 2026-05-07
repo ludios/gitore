@@ -6,25 +6,25 @@ use rkyv::{Archive, Serialize};
 use yoke::{Yoke, Yokeable};
 
 use crate::database::schema::{
-    Yoked,
-    commit::{ArchivedAuthor, Author},
-    prefixes::TAG_FAMILY,
-    repository::RepositoryId,
+    Yoked, commit::Author, prefixes::TAG_FAMILY, repository::RepositoryId,
 };
 
 #[derive(Serialize, Archive, Debug, Yokeable)]
 pub struct Tag {
     pub tagger: Option<Author>,
+    pub sort_time: Option<(i64, i32)>,
     pub tree_id: Option<u64>,
 }
 
 impl Tag {
     pub fn new(
         tagger: Option<SignatureRef<'_>>,
+        sort_time: Option<(i64, i32)>,
         tree_id: Option<u64>,
     ) -> Result<Self, anyhow::Error> {
         Ok(Self {
             tagger: tagger.map(TryFrom::try_from).transpose()?,
+            sort_time,
             tree_id,
         })
     }
@@ -126,9 +126,12 @@ impl TagTree {
             .collect::<anyhow::Result<Vec<(YokedString, YokedTag)>>>()?;
 
         res.sort_unstable_by(|a, b| {
-            let a_tagger = a.1.get().tagger.as_ref().map(ArchivedAuthor::time);
-            let b_tagger = b.1.get().tagger.as_ref().map(ArchivedAuthor::time);
-            b_tagger.cmp(&a_tagger)
+            let a_sort_time = a.1.get().sort_time.as_ref();
+            let b_sort_time = b.1.get().sort_time.as_ref();
+
+            b_sort_time
+                .cmp(&a_sort_time)
+                .then_with(|| a.0.get().cmp(b.0.get()))
         });
 
         Ok(res)

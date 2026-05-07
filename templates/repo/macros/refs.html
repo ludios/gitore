@@ -49,9 +49,9 @@
             {%- endif %}
         </td>
         <td>
-            {% if let Some(tagger) = tag.get().tagger.as_ref() -%}
-            <time datetime="{{ tagger.time|format_time }}" title="{{ tagger.time|format_time }}">
-                {{- tagger.time|timeago -}}
+            {% if let Some(sort_time) = tag.get().sort_time.as_ref() -%}
+            <time datetime="{{ sort_time|format_time }}" title="{{ sort_time|format_time }}">
+                {{- sort_time|timeago -}}
             </time>
             {%- endif %}
         </td>

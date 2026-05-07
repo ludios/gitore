@@ -10,6 +10,7 @@ use std::{
 use anyhow::Context;
 use gix::{
     ObjectId, Reference, Url,
+    actor::SignatureRef,
     bstr::{BStr, ByteSlice},
     object::Kind,
     objs::tree::EntryKind,
@@ -611,6 +612,7 @@ fn tag_index_update(
         .find_reference(tag_name)
         .context("Failed to read newly discovered tag")?;
     let is_lightweight = tag_ref_target_kind(&reference)? != Kind::Tag;
+    let sort_time = tag_sort_time(&reference)?;
 
     let tree_id = if let Ok(tree) = reference.peel_to_tree() {
         let mut batch = WriteBatch::default();
@@ -630,11 +632,11 @@ fn tag_index_update(
     match reference.peel_to_tag() {
         Ok(tag) => {
             info!("{}: Indexing newly discovered tag", tag_name);
-            Tag::new(tag.tagger()?, tree_id)?.insert(tag_tree, tag_name)?;
+            Tag::new(tag.tagger()?, sort_time, tree_id)?.insert(tag_tree, tag_name)?;
         }
         Err(_) if is_lightweight => {
             info!("{}: Indexing newly discovered lightweight tag", tag_name);
-            Tag::new(None, tree_id)?.insert(tag_tree, tag_name)?;
+            Tag::new(None, sort_time, tree_id)?.insert(tag_tree, tag_name)?;
         }
         Err(e) => {
             warn!("{}: Unable to peel ref to tag: {}", tag_name, e);
@@ -650,6 +652,26 @@ fn tag_ref_target_kind(reference: &Reference<'_>) -> Result<Kind, anyhow::Error>
         .follow_to_object()
         .context("Failed to resolve tag reference target")?;
     Ok(target.header()?.kind())
+}
+
+fn tag_sort_time(reference: &Reference<'_>) -> Result<Option<(i64, i32)>, anyhow::Error> {
+    let mut reference = reference.clone();
+
+    if let Ok(tag) = reference.peel_to_tag() {
+        return tag.tagger()?.map(signature_time).transpose();
+    }
+
+    let mut reference = reference.clone();
+    if let Ok(commit) = reference.peel_to_commit() {
+        return Ok(Some(signature_time(commit.committer()?)?));
+    }
+
+    Ok(None)
+}
+
+fn signature_time(signature: SignatureRef<'_>) -> Result<(i64, i32), anyhow::Error> {
+    let time = signature.time()?;
+    Ok((time.seconds, time.offset))
 }
 
 #[instrument(skip(tag_tree))]

@@ -96,6 +96,18 @@ impl From<&ArchivedTuple2<i64_le, i32_le>> for Timestamp {
     }
 }
 
+impl From<&&ArchivedTuple2<i64_le, i32_le>> for Timestamp {
+    fn from(value: &&ArchivedTuple2<i64_le, i32_le>) -> Self {
+        Self::from(*value)
+    }
+}
+
+impl From<&&&ArchivedTuple2<i64_le, i32_le>> for Timestamp {
+    fn from(value: &&&ArchivedTuple2<i64_le, i32_le>) -> Self {
+        Self::from(**value)
+    }
+}
+
 impl From<(i64, i32)> for Timestamp {
     fn from(value: (i64, i32)) -> Self {
         Self(
