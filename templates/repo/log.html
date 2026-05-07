@@ -7,7 +7,7 @@
 {% block content %}
 <div class="table-responsive">
 <table class="repositories">
-    {% call refs::commit_table(commits) %}
+    {% call refs::commit_table(commits, true) %}
 </table>
 </div>
 

@@ -46,6 +46,22 @@ pub fn file_perms(s: u16) -> Result<String, askama::Error> {
     Ok(unix_mode::to_string(u32::from(s)))
 }
 
+pub fn truncate_commit_summary(summary: &str) -> Result<String, askama::Error> {
+    const MAX_LEN: usize = 80;
+    const SUFFIX: &str = "...";
+
+    let len = summary.chars().count();
+    if len <= MAX_LEN {
+        return Ok(summary.to_string());
+    }
+
+    let truncated = summary
+        .chars()
+        .take(MAX_LEN.saturating_sub(SUFFIX.len()))
+        .collect::<String>();
+    Ok(format!("{truncated}{SUFFIX}"))
+}
+
 pub struct DisplayHexBuffer<const N: usize>(pub const_hex::Buffer<N>);
 
 impl<const N: usize> Display for DisplayHexBuffer<N> {
@@ -131,5 +147,24 @@ impl From<&(i64, i32)> for Timestamp {
 impl From<OffsetDateTime> for Timestamp {
     fn from(value: OffsetDateTime) -> Self {
         Self(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::truncate_commit_summary;
+
+    #[test]
+    fn short_summary_is_unchanged() {
+        assert_eq!(truncate_commit_summary("short").unwrap(), "short");
+    }
+
+    #[test]
+    fn long_summary_is_truncated_with_ascii_ellipsis() {
+        let input = "a".repeat(81);
+        let output = truncate_commit_summary(&input).unwrap();
+
+        assert_eq!(output.len(), 80);
+        assert!(output.ends_with("..."));
     }
 }

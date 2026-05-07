@@ -66,7 +66,7 @@
     </tbody>
 {%- endmacro -%}
 
-{%- macro commit_table(commits) -%}
+{%- macro commit_table(commits, truncate_messages) -%}
     <thead>
     <tr>
         <th>Age</th>
@@ -85,7 +85,13 @@
             </time>
         </td>
         <td>
-            <a href="/{{ repo.display() }}/commit/?id={{ commit_info.hash|hex }}">{{ commit_info.summary }}</a>
+            <a href="/{{ repo.display() }}/commit/?id={{ commit_info.hash|hex }}">
+                {% if truncate_messages -%}
+                {{ commit_info.summary|truncate_commit_summary }}
+                {%- else -%}
+                {{ commit_info.summary }}
+                {%- endif %}
+            </a>
             {% for tag in commit.tags -%}
             <p class="tag"><a href="/{{ repo.display() }}/tag/?h={{ tag }}">{{ tag }}</a></p>
             {%- endfor %}
