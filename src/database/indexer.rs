@@ -11,6 +11,7 @@ use anyhow::Context;
 use gix::{
     ObjectId, Reference, Url,
     bstr::{BStr, ByteSlice},
+    object::Kind,
     objs::tree::EntryKind,
     refs::Category,
     url::Scheme,
@@ -539,6 +540,7 @@ fn tag_index_update(
     let mut reference = git_repository
         .find_reference(tag_name)
         .context("Failed to read newly discovered tag")?;
+    let is_lightweight = tag_ref_target_kind(&reference)? != Kind::Tag;
 
     let tree_id = if let Ok(tree) = reference.peel_to_tree() {
         let mut batch = WriteBatch::default();
@@ -559,13 +561,25 @@ fn tag_index_update(
         Ok(tag) => {
             info!("{}: Indexing newly discovered tag", tag_name);
             Tag::new(tag.tagger()?, tree_id)?.insert(tag_tree, tag_name)?;
-        },
+        }
+        Err(_) if is_lightweight => {
+            info!("{}: Indexing newly discovered lightweight tag", tag_name);
+            Tag::new(None, tree_id)?.insert(tag_tree, tag_name)?;
+        }
         Err(e) => {
             warn!("{}: Unable to peel ref to tag: {}", tag_name, e);
         }
     };
 
     Ok(())
+}
+
+fn tag_ref_target_kind(reference: &Reference<'_>) -> Result<Kind, anyhow::Error> {
+    let mut reference = reference.clone();
+    let target = reference
+        .follow_to_object()
+        .context("Failed to resolve tag reference target")?;
+    Ok(target.header()?.kind())
 }
 
 #[instrument(skip(tag_tree))]

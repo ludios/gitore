@@ -222,14 +222,19 @@ impl OpenRepository {
         tokio::task::spawn_blocking(move || {
             let tag_name = self.branch.clone().context("no tag given")?;
             let repo = self.repo.to_thread_local();
+            let ref_name = format!("refs/tags/{tag_name}");
 
-            let tag = repo
-                .find_reference(&format!("refs/tags/{tag_name}"))
+            let tag = match repo
+                .find_reference(&ref_name)
                 .context("Given tag does not exist in repository")?
                 .peel_to_tag()
-                .context("Couldn't get to a tag from the given reference")?
-                .detach()
-                .data;
+            {
+                Ok(tag) => tag.detach().data,
+                Err(error) => lightweight_tag_object_data(&repo, &ref_name, &tag_name)
+                    .with_context(|| {
+                        format!("Couldn't get to a tag from the given reference: {error}")
+                    })?,
+            };
 
             Yoke::try_attach_to_cart(tag, move |tag| {
                 let tag = TagRef::from_bytes(tag)?;
@@ -448,6 +453,26 @@ impl OpenRepository {
             })
             .await
     }
+}
+
+fn lightweight_tag_object_data(
+    repo: &gix::Repository,
+    reference_name: &str,
+    tag_name: &str,
+) -> Result<Vec<u8>> {
+    let mut reference = repo
+        .find_reference(reference_name)
+        .context("Failed to reopen tag reference")?;
+    let target = reference
+        .follow_to_object()
+        .context("Failed to resolve lightweight tag target")?;
+    let target_kind = target.header()?.kind();
+
+    if target_kind == Kind::Tag {
+        anyhow::bail!("reference resolves to an annotated tag object");
+    }
+
+    Ok(format!("object {target}\ntype {target_kind}\ntag {tag_name}\n\n").into_bytes())
 }
 
 fn take_oid(v: ObjectId) -> [u8; 20] {
@@ -1168,5 +1193,89 @@ impl Callback for SyntaxHighlightedDiffFormatter<'_> {
 
     fn context(&mut self, data: &str, dst: &mut String) {
         self.write(dst, "context", data);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lightweight_tag_object_data;
+    use gix::{bstr::ByteSlice, object::Kind, objs::TagRef};
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        process::Command,
+    };
+    use uuid::Uuid;
+
+    struct TempRepo {
+        path: PathBuf,
+    }
+
+    impl TempRepo {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("gitore-tag-test-{}", Uuid::new_v4()));
+            fs::create_dir_all(&path).unwrap();
+
+            git(&path, &["init"]);
+            git(&path, &["config", "user.name", "gitore-test"]);
+            git(&path, &["config", "user.email", "gitore@example.com"]);
+            git(&path, &["config", "commit.gpgsign", "false"]);
+            git(&path, &["config", "tag.gpgsign", "false"]);
+
+            fs::write(path.join("README.md"), "hello\n").unwrap();
+            git(&path, &["add", "README.md"]);
+            git(&path, &["commit", "-m", "initial"]);
+
+            Self { path }
+        }
+    }
+
+    impl Drop for TempRepo {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn git(repo: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {:?} failed", args);
+    }
+
+    #[test]
+    fn lightweight_tag_object_data_synthesizes_a_parseable_tag() {
+        let repo_dir = TempRepo::new();
+        git(&repo_dir.path, &["tag", "lw"]);
+
+        let repo = gix::open(&repo_dir.path).unwrap();
+        let bytes = lightweight_tag_object_data(&repo, "refs/tags/lw", "lw").unwrap();
+        let tag = TagRef::from_bytes(&bytes).unwrap();
+
+        assert_eq!(tag.target_kind, Kind::Commit);
+        assert_eq!(
+            tag.target.as_bstr(),
+            repo.head()
+                .unwrap()
+                .id()
+                .unwrap()
+                .to_string()
+                .as_bytes()
+                .as_bstr()
+        );
+        assert!(tag.tagger.is_none());
+        assert!(tag.message.trim().is_empty());
+    }
+
+    #[test]
+    fn lightweight_tag_object_data_rejects_annotated_tags() {
+        let repo_dir = TempRepo::new();
+        git(&repo_dir.path, &["tag", "-a", "ann", "-m", "annotated"]);
+
+        let repo = gix::open(&repo_dir.path).unwrap();
+
+        assert!(lightweight_tag_object_data(&repo, "refs/tags/ann", "ann").is_err());
     }
 }
