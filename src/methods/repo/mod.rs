@@ -252,6 +252,23 @@ impl Deref for RepositoryPath {
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+pub struct CommitWithTags {
+    pub commit: YokedCommit,
+    pub tags: Vec<String>,
+}
+
+pub fn attach_tags_to_commit(
+    commit: YokedCommit,
+    commit_tags: &std::collections::BTreeMap<[u8; 20], Vec<String>>,
+) -> CommitWithTags {
+    let tags = commit_tags
+        .get(&commit.get().hash)
+        .cloned()
+        .unwrap_or_default();
+
+    CommitWithTags { commit, tags }
+}
+
 pub struct InvalidRequest;
 
 impl IntoResponse for InvalidRequest {
@@ -295,6 +312,6 @@ impl IntoResponse for Error {
 }
 
 pub struct Refs {
-    heads: BTreeMap<String, YokedCommit>,
+    heads: BTreeMap<String, CommitWithTags>,
     tags: Vec<(YokedString, YokedTag)>,
 }

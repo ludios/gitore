@@ -10,7 +10,7 @@ use crate::{
     into_response,
     methods::{
         filters,
-        repo::{DEFAULT_BRANCHES, Repository, Result},
+        repo::{CommitWithTags, DEFAULT_BRANCHES, Repository, Result, attach_tags_to_commit},
     },
 };
 
@@ -26,7 +26,7 @@ pub struct UriQuery {
 #[template(path = "repo/log.html")]
 pub struct View {
     repo: Repository,
-    commits: Vec<YokedCommit>,
+    commits: Vec<CommitWithTags>,
     next_offset: Option<u64>,
     branch: Option<String>,
 }
@@ -41,6 +41,7 @@ pub async fn handle(
 
         let repository = crate::database::schema::repository::Repository::open(&db, &*repo)?
             .context("Repository does not exist")?;
+        let commit_tags = repository.get().tag_tree(db.clone()).fetch_commit_tags()?;
         let mut commits =
             get_branch_commits(&repository, &db, query.branch.as_deref(), 101, offset)?;
 
@@ -50,6 +51,10 @@ pub async fn handle(
         } else {
             None
         };
+        let commits = commits
+            .into_iter()
+            .map(|commit| attach_tags_to_commit(commit, &commit_tags))
+            .collect();
 
         Ok(into_response(View {
             repo,

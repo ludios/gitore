@@ -10,16 +10,22 @@
 
     <tbody>
     {% for (name, commit) in branches -%}
+    {% set commit_info = commit.commit.get() %}
     <tr>
         <td><a href="/{{ repo.display() }}/log/?h={{ name }}">{{ name }}</a></td>
-        <td><a href="/{{ repo.display() }}/commit/?id={{ commit.get().hash|hex }}">{{ commit.get().summary }}</a></td>
         <td>
-            <img src="{{ commit.get().author.email|gravatar }}" width="13" height="13">
-            {{ commit.get().author.name }}
+            <a href="/{{ repo.display() }}/commit/?id={{ commit_info.hash|hex }}">{{ commit_info.summary }}</a>
+            {% for tag in commit.tags -%}
+            <p class="tag"><a href="/{{ repo.display() }}/tag/?h={{ tag }}">{{ tag }}</a></p>
+            {%- endfor %}
         </td>
         <td>
-            <time datetime="{{ commit.get().author.time|format_time }}" title="{{ commit.get().author.time|format_time }}">
-                {{- commit.get().author.time|timeago -}}
+            <img src="{{ commit_info.author.email|gravatar }}" width="13" height="13">
+            {{ commit_info.author.name }}
+        </td>
+        <td>
+            <time datetime="{{ commit_info.author.time|format_time }}" title="{{ commit_info.author.time|format_time }}">
+                {{- commit_info.author.time|timeago -}}
             </time>
         </td>
     </tr>
@@ -71,17 +77,22 @@
 
     <tbody>
     {% for commit in commits -%}
-    {% set commit = commit.get() %}
+    {% set commit_info = commit.commit.get() %}
     <tr>
         <td>
-            <time datetime="{{ commit.committer.time|format_time }}" title="{{ commit.committer.time|format_time }}">
-                {{- commit.committer.time|timeago -}}
+            <time datetime="{{ commit_info.committer.time|format_time }}" title="{{ commit_info.committer.time|format_time }}">
+                {{- commit_info.committer.time|timeago -}}
             </time>
         </td>
-        <td><a href="/{{ repo.display() }}/commit/?id={{ commit.hash|hex }}">{{ commit.summary }}</a></td>
         <td>
-            <img src="{{ commit.author.email|gravatar }}?s=13&d=retro" width="13" height="13">
-            {{ commit.author.name }}
+            <a href="/{{ repo.display() }}/commit/?id={{ commit_info.hash|hex }}">{{ commit_info.summary }}</a>
+            {% for tag in commit.tags -%}
+            <p class="tag"><a href="/{{ repo.display() }}/tag/?h={{ tag }}">{{ tag }}</a></p>
+            {%- endfor %}
+        </td>
+        <td>
+            <img src="{{ commit_info.author.email|gravatar }}?s=13&d=retro" width="13" height="13">
+            {{ commit_info.author.name }}
         </td>
     </tr>
     {% endfor -%}

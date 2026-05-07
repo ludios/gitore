@@ -11,7 +11,7 @@ use crate::{
     into_response,
     methods::{
         filters,
-        repo::{DEFAULT_BRANCHES, Refs, Repository, Result},
+        repo::{CommitWithTags, DEFAULT_BRANCHES, Refs, Repository, Result, attach_tags_to_commit},
     },
 };
 
@@ -20,7 +20,7 @@ use crate::{
 pub struct View {
     repo: Repository,
     refs: Refs,
-    commit_list: Vec<YokedCommit>,
+    commit_list: Vec<CommitWithTags>,
     branch: Option<Arc<str>>,
     exported: bool,
     host: String,
@@ -35,6 +35,9 @@ pub async fn handle(
         let repository = crate::database::schema::repository::Repository::open(&db, &*repo)?
             .context("Repository does not exist")?;
         let commits = get_default_branch_commits(&repository, &db)?;
+        let tag_tree = repository.get().tag_tree(db.clone());
+        let tags = tag_tree.fetch_all()?;
+        let commit_tags = tag_tree.fetch_commit_tags()?;
 
         let mut heads = BTreeMap::new();
         if let Some(heads_db) = repository.get().heads(&db)? {
@@ -49,17 +52,23 @@ pub async fn handle(
                 let name = head.strip_prefix("refs/heads/");
 
                 if let (Some(name), Some(commit)) = (name, commit_tree.fetch_latest_one()?) {
-                    heads.insert(name.to_string(), commit);
+                    heads.insert(
+                        name.to_string(),
+                        attach_tags_to_commit(commit, &commit_tags),
+                    );
                 }
             }
         }
 
-        let tags = repository.get().tag_tree(db).fetch_all()?;
+        let commit_list = commits
+            .into_iter()
+            .map(|commit| attach_tags_to_commit(commit, &commit_tags))
+            .collect();
 
         Ok(into_response(View {
             repo,
             refs: Refs { heads, tags },
-            commit_list: commits,
+            commit_list,
             branch: None,
             exported: repository.get().exported,
             host,

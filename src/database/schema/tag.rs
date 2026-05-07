@@ -1,4 +1,7 @@
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
 
 use anyhow::Context;
 use gix::actor::SignatureRef;
@@ -13,6 +16,7 @@ use crate::database::schema::{
 pub struct Tag {
     pub tagger: Option<Author>,
     pub sort_time: Option<(i64, i32)>,
+    pub target_commit: Option<[u8; 20]>,
     pub tree_id: Option<u64>,
 }
 
@@ -20,11 +24,13 @@ impl Tag {
     pub fn new(
         tagger: Option<SignatureRef<'_>>,
         sort_time: Option<(i64, i32)>,
+        target_commit: Option<[u8; 20]>,
         tree_id: Option<u64>,
     ) -> Result<Self, anyhow::Error> {
         Ok(Self {
             tagger: tagger.map(TryFrom::try_from).transpose()?,
             sort_time,
+            target_commit,
             tree_id,
         })
     }
@@ -135,5 +141,23 @@ impl TagTree {
         });
 
         Ok(res)
+    }
+
+    pub fn fetch_commit_tags(&self) -> anyhow::Result<BTreeMap<[u8; 20], Vec<String>>> {
+        let mut out: BTreeMap<[u8; 20], Vec<String>> = BTreeMap::new();
+
+        for (name, tag) in self.fetch_all()? {
+            if let Some(target_commit) = tag.get().target_commit.as_ref() {
+                out.entry(*target_commit)
+                    .or_insert_with(Vec::new)
+                    .push(name.get().to_string());
+            }
+        }
+
+        for tags in out.values_mut() {
+            tags.sort_unstable();
+        }
+
+        Ok(out)
     }
 }

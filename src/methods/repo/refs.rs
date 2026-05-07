@@ -4,7 +4,7 @@ use crate::{
     into_response,
     methods::{
         filters,
-        repo::{Refs, Repository, Result},
+        repo::{Refs, Repository, Result, attach_tags_to_commit},
     },
 };
 use anyhow::Context;
@@ -29,6 +29,9 @@ pub async fn handle(
         let repository = crate::database::schema::repository::Repository::open(&db, &*repo)?
             .context("Repository does not exist")?;
         let repository = repository.get();
+        let tag_tree = repository.tag_tree(db.clone());
+        let tags = tag_tree.fetch_all()?;
+        let commit_tags = tag_tree.fetch_commit_tags()?;
 
         let heads_db = repository.heads(&db)?;
         let heads_db = heads_db.as_ref().map(Yoke::get);
@@ -45,12 +48,13 @@ pub async fn handle(
                 let name = head.strip_prefix("refs/heads/");
 
                 if let (Some(name), Some(commit)) = (name, commit_tree.fetch_latest_one()?) {
-                    heads.insert(name.to_string(), commit);
+                    heads.insert(
+                        name.to_string(),
+                        attach_tags_to_commit(commit, &commit_tags),
+                    );
                 }
             }
         }
-
-        let tags = repository.tag_tree(db).fetch_all()?;
 
         Ok(into_response(View {
             repo,
