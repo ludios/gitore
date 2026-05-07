@@ -76,12 +76,15 @@ fn update_repository_metadata(
     discover_repositories(scan_path, repository_list, &mut discovered);
     index_status.begin_phase("metadata", discovered.len() as u64);
 
-    for (repository_path, git_repository) in discovered {
+    for repository_path in discovered {
         let Some(relative) = get_relative_path(scan_path, &repository_path) else {
             continue;
         };
         let _repo_progress =
             RepositoryProgressGuard::new(index_status, &relative.display().to_string());
+        let Some(git_repository) = open_discovered_repo(&repository_path) else {
+            continue;
+        };
 
         let id = match Repository::open(db, relative) {
             Ok(v) => v.map_or_else(RepositoryId::new, |v| {
@@ -286,55 +289,54 @@ fn branch_index_update(
 
     let mut hasher = Xxh3::new();
     let tree_len = commit_tree.len()?;
-    let mut seen = false;
-    let mut i = 0;
+    let mut new_revs = Vec::new();
+    let mut seen = latest_indexed.is_none();
 
-    // Reversing in memory isn't the best, but rev_walk can only transverse "into the past"
-    let revwalk = git_repository
-        .rev_walk([commit.id()])
-        .all()?
-        .collect::<Vec<_>>();
+    // Walk newest-to-oldest and only retain commits we actually need to index.
+    for rev in git_repository.rev_walk([commit.id()]).all()? {
+        let rev = rev?;
+        if let Some(latest_indexed) = &latest_indexed {
+            if rev.id.as_bytes() == latest_indexed.get().hash.as_slice() {
+                seen = true;
+                break;
+            }
+        }
+
+        new_revs.push(rev);
+    }
+
     let reference_name = reference.name().shorten().to_string();
     let _reference_progress =
-        ReferenceProgressGuard::new(index_status, &reference_name, revwalk.len() as u64);
+        ReferenceProgressGuard::new(index_status, &reference_name, new_revs.len() as u64);
     let mut processed_commits = 0;
+    let mut i = 0;
 
-    for revwalk in revwalk.into_iter().rev() {
-        for revs in &revwalk.into_iter().chunks(250) {
-            if ((i + 1) % 1_000) == 0 {
-                info!("{}: {} commits ingested", reference.name().shorten(), i + 1);
-            }
-            let mut batch = WriteBatch::default();
-            for rev in revs {
-                processed_commits += 1;
-                if let (false, Some(latest_indexed)) = (seen, &latest_indexed) {
-                    if rev.id.as_bytes() == latest_indexed.get().hash.as_slice() {
-                        seen = true;
-                    }
-                    continue;
-                }
-
-                seen = true;
-                let commit = rev.object()?;
-                let oid = commit.id;
-                let commit = commit.decode()?;
-                let author = commit.author();
-                let committer = commit.committer();
-
-                let tree = git_repository.find_tree(commit.tree())?;
-                let tree_id = index_tree(&db, &mut batch, &tree, &mut hasher, submodules)?;
-
-                Commit::new(oid, &commit, author, committer, tree_id)?.insert(
-                    &commit_tree,
-                    tree_len + i,
-                    &mut batch,
-                )?;
-                i += 1;
-            }
-            index_status.update_reference_progress(processed_commits, i);
-            commit_tree.update_counter(tree_len + i, &mut batch)?;
-            db.write_without_wal(batch)?;
+    for revs in &new_revs.into_iter().rev().chunks(250) {
+        if ((i + 1) % 1_000) == 0 {
+            info!("{}: {} commits ingested", reference.name().shorten(), i + 1);
         }
+        let mut batch = WriteBatch::default();
+        for rev in revs {
+            processed_commits += 1;
+            let commit = rev.object()?;
+            let oid = commit.id;
+            let commit = commit.decode()?;
+            let author = commit.author();
+            let committer = commit.committer();
+
+            let tree = git_repository.find_tree(commit.tree())?;
+            let tree_id = index_tree(&db, &mut batch, &tree, &mut hasher, submodules)?;
+
+            Commit::new(oid, &commit, author, committer, tree_id)?.insert(
+                &commit_tree,
+                tree_len + i,
+                &mut batch,
+            )?;
+            i += 1;
+        }
+        index_status.update_reference_progress(processed_commits, i);
+        commit_tree.update_counter(tree_len + i, &mut batch)?;
+        db.write_without_wal(batch)?;
     }
 
     if !seen && !force_reindex {
@@ -741,7 +743,7 @@ fn gix_open_options() -> gix::open::Options {
 fn discover_repositories(
     current: &Path,
     repository_list: Option<&Path>,
-    discovered_repos: &mut Vec<(PathBuf, gix::Repository)>,
+    discovered_repos: &mut Vec<PathBuf>,
 ) {
     let dirs = if let Some(repo_list) = repository_list {
         let repo_list = match std::fs::File::open(repo_list) {
@@ -786,10 +788,7 @@ fn discover_repositories(
 
     for dir in dirs {
         match gix::open_opts(&dir, gix_open_options()) {
-            Ok(mut repo) => {
-                repo.object_cache_size(10 * 1024 * 1024);
-                discovered_repos.push((dir, repo));
-            }
+            Ok(_) => discovered_repos.push(dir),
             Err(gix::open::Error::NotARepository { .. }) if repository_list.is_none() => {
                 discover_repositories(&dir, None, discovered_repos);
             }
@@ -803,6 +802,19 @@ fn discover_repositories(
             Err(error) => {
                 warn!(%error, "Failed to open repository {} for indexing", dir.display());
             }
+        }
+    }
+}
+
+fn open_discovered_repo(path: &Path) -> Option<gix::Repository> {
+    match gix::open_opts(path, gix_open_options()) {
+        Ok(mut repo) => {
+            repo.object_cache_size(10 * 1024 * 1024);
+            Some(repo)
+        }
+        Err(error) => {
+            warn!(%error, "Failed to reopen repository {} for metadata indexing", path.display());
+            None
         }
     }
 }
