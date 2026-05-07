@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::OsStr,
     fmt::Debug,
     io::{BufRead, BufReader},
@@ -288,6 +288,7 @@ fn branch_index_update(
     };
 
     let mut hasher = Xxh3::new();
+    let mut tree_cache = HashMap::new();
     let tree_len = commit_tree.len()?;
     let mut new_revs = Vec::new();
     let mut seen = latest_indexed.is_none();
@@ -325,7 +326,14 @@ fn branch_index_update(
             let committer = commit.committer();
 
             let tree = git_repository.find_tree(commit.tree())?;
-            let tree_id = index_tree(&db, &mut batch, &tree, &mut hasher, submodules)?;
+            let tree_id = index_tree(
+                &db,
+                &mut batch,
+                &tree,
+                &mut hasher,
+                &mut tree_cache,
+                submodules,
+            )?;
 
             Commit::new(oid, &commit, author, committer, tree_id)?.insert(
                 &commit_tree,
@@ -365,8 +373,18 @@ fn index_tree(
     batch: &mut WriteBatch,
     tree: &gix::Tree<'_>,
     hasher: &mut Xxh3,
+    tree_cache: &mut HashMap<ObjectId, u64>,
     submodules: &BTreeMap<PathBuf, Url>,
 ) -> Result<u64, anyhow::Error> {
+    if let Some(existing) = tree_cache.get(&tree.id) {
+        return Ok(*existing);
+    }
+
+    if let Some(existing) = Tree::find(database, tree.id)? {
+        tree_cache.insert(tree.id, existing);
+        return Ok(existing);
+    }
+
     hasher.reset();
     tree.traverse()
         .breadthfirst(&mut PathVisitor::new(TreeHasherVisitor { hasher }))?;
@@ -392,6 +410,7 @@ fn index_tree(
         indexed_tree_id: digest,
     }
     .insert(database, batch, tree.id)?;
+    tree_cache.insert(tree.id, digest);
 
     Ok(digest)
 }
@@ -624,6 +643,7 @@ fn tag_index_update(
             &mut batch,
             &tree,
             &mut Xxh3::new(),
+            &mut HashMap::new(),
             submodules,
         )?;
         tag_tree.db.write_without_wal(batch)?;
