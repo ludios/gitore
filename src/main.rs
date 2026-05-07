@@ -7,7 +7,7 @@ use std::{
     net::{IpAddr, Ipv6Addr, SocketAddr},
     path::PathBuf,
     str::FromStr,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
@@ -28,6 +28,7 @@ use database::schema::{
     prefixes::{TREE_FAMILY, TREE_ITEM_FAMILY},
 };
 use rocksdb::{Options, SliceTransform};
+use serde::Serialize;
 use tokio::{
     net::TcpListener,
     signal::unix::{SignalKind, signal},
@@ -69,22 +70,146 @@ const GLOBAL_CSS_HASH: &str = const_hex::Buffer::<16, false>::new()
 static HIGHLIGHT_CSS_HASH: OnceLock<Box<str>> = OnceLock::new();
 static DARK_HIGHLIGHT_CSS_HASH: OnceLock<Box<str>> = OnceLock::new();
 
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct ScanProgressSnapshot {
+    pub in_progress: bool,
+    pub phase: &'static str,
+    pub repositories_total: u64,
+    pub repositories_completed: u64,
+    pub current_repository: Option<String>,
+    pub current_reference: Option<String>,
+    pub current_reference_commits_total: Option<u64>,
+    pub current_reference_commits_processed: Option<u64>,
+    pub current_reference_commits_written: Option<u64>,
+}
+
+impl Default for ScanProgressSnapshot {
+    fn default() -> Self {
+        Self {
+            in_progress: false,
+            phase: "idle",
+            repositories_total: 0,
+            repositories_completed: 0,
+            current_repository: None,
+            current_reference: None,
+            current_reference_commits_total: None,
+            current_reference_commits_processed: None,
+            current_reference_commits_written: None,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct IndexStatus {
+    progress: Mutex<ScanProgressSnapshot>,
+}
+
+impl IndexStatus {
+    pub fn snapshot(&self) -> ScanProgressSnapshot {
+        self.lock().clone()
+    }
+
+    pub fn start_run(&self) {
+        self.update(|progress| {
+            *progress = ScanProgressSnapshot {
+                in_progress: true,
+                phase: "starting",
+                ..ScanProgressSnapshot::default()
+            };
+        });
+    }
+
+    pub fn finish_run(&self) {
+        self.update(|progress| *progress = ScanProgressSnapshot::default());
+    }
+
+    pub fn begin_phase(&self, phase: &'static str, repositories_total: u64) {
+        self.update(|progress| {
+            progress.in_progress = true;
+            progress.phase = phase;
+            progress.repositories_total = repositories_total;
+            progress.repositories_completed = 0;
+            progress.current_repository = None;
+            progress.current_reference = None;
+            progress.current_reference_commits_total = None;
+            progress.current_reference_commits_processed = None;
+            progress.current_reference_commits_written = None;
+        });
+    }
+
+    pub fn begin_repository(&self, repository: &str) {
+        self.update(|progress| {
+            progress.current_repository = Some(repository.to_string());
+            progress.current_reference = None;
+            progress.current_reference_commits_total = None;
+            progress.current_reference_commits_processed = None;
+            progress.current_reference_commits_written = None;
+        });
+    }
+
+    pub fn finish_repository(&self) {
+        self.update(|progress| {
+            progress.repositories_completed += 1;
+            progress.current_repository = None;
+            progress.current_reference = None;
+            progress.current_reference_commits_total = None;
+            progress.current_reference_commits_processed = None;
+            progress.current_reference_commits_written = None;
+        });
+    }
+
+    pub fn begin_reference(&self, reference: &str, total_commits: u64) {
+        self.update(|progress| {
+            progress.current_reference = Some(reference.to_string());
+            progress.current_reference_commits_total = Some(total_commits);
+            progress.current_reference_commits_processed = Some(0);
+            progress.current_reference_commits_written = Some(0);
+        });
+    }
+
+    pub fn update_reference_progress(&self, processed_commits: u64, written_commits: u64) {
+        self.update(|progress| {
+            progress.current_reference_commits_processed = Some(processed_commits);
+            progress.current_reference_commits_written = Some(written_commits);
+        });
+    }
+
+    pub fn clear_reference(&self) {
+        self.update(|progress| {
+            progress.current_reference = None;
+            progress.current_reference_commits_total = None;
+            progress.current_reference_commits_processed = None;
+            progress.current_reference_commits_written = None;
+        });
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ScanProgressSnapshot> {
+        self.progress
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn update(&self, update: impl FnOnce(&mut ScanProgressSnapshot)) {
+        update(&mut self.lock());
+    }
+}
+
 #[derive(Parser, Debug)]
 #[clap(author, version, about)]
 pub struct Args {
     /// The path in which your bare Git repositories reside (will be scanned recursively)
-    #[clap(short, long, env="SCAN_PATH", value_parser)]
+    #[clap(short, long, env = "SCAN_PATH", value_parser)]
     scan_path: PathBuf,
     /// The socket address to bind to (eg. 0.0.0.0:3333)
     #[clap(short, long, env="BIND_ADDRESS", default_value_t = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 1)), 8080), value_parser)]
     bind_address: SocketAddr,
     /// Path to a directory in which the `RocksDB` database should be stored, will be created if it doesn't already exist
     /// The `RocksDB` database is very quick to generate, so this can be pointed to temporary storage
-    #[clap(short, long, env="DB_STORE", value_parser)]
+    #[clap(short, long, env = "DB_STORE", value_parser)]
     db_store: PathBuf,
     /// Optional path (relative to cwd) to a plain text file containing a list of repositories relative to the `scan_path`
     /// that are allowed to be exposed by gitore.
-    #[clap(long, env="REPOSITORY_LIST")]
+    #[clap(long, env = "REPOSITORY_LIST")]
     repository_list: Option<PathBuf>,
     /// Configures the metadata refresh interval (eg. "never" or "60s")
     #[clap(long, env="REFRESH_INTERVAL", default_value_t = RefreshInterval::Duration(Duration::from_secs(300)))]
@@ -93,7 +218,7 @@ pub struct Args {
     #[clap(long, env="REQUEST_TIMEOUT", default_value_t = Duration::from_secs(10).into())]
     request_timeout: humantime::Duration,
     /// Configure an optional bug tracker prefix URL to link ticket numbers to (#XYZ)
-    #[clap(long, env="BUG_TRACKER_PREFIX")]
+    #[clap(long, env = "BUG_TRACKER_PREFIX")]
     bug_tracker_prefix: Option<String>,
 }
 
@@ -142,12 +267,14 @@ async fn main() -> Result<(), anyhow::Error> {
         .init();
 
     let db = open_db(&args)?;
+    let index_status = Arc::new(IndexStatus::default());
 
     let indexer_wakeup_task = run_indexer(
         db.clone(),
         args.scan_path.clone(),
         args.repository_list.clone(),
         args.refresh_interval,
+        index_status.clone(),
     );
 
     let css = {
@@ -225,11 +352,15 @@ async fn main() -> Result<(), anyhow::Error> {
         )
         .route(
             "/robots.txt",
-            get(format!("User-agent: *\nContent-Usage: ai=n\nDisallow: /\nDisallowAITraining: /\n"))
+            get(format!(
+                "User-agent: *\nContent-Usage: ai=n\nDisallow: /\nDisallowAITraining: /\n"
+            )),
         )
+        .route("/api/scan-status", get(methods::api::scan_status))
         .fallback(methods::repo::service)
         .layer(TimeoutLayer::new(args.request_timeout.into()))
         .layer(layer_fn(LoggingMiddleware))
+        .layer(Extension(index_status))
         .layer(Extension(Arc::new(Git::new())))
         .layer(Extension(db))
         .layer(Extension(Arc::new(args.scan_path)))
@@ -315,13 +446,31 @@ async fn run_indexer(
     scan_path: PathBuf,
     repository_list: Option<PathBuf>,
     refresh_interval: RefreshInterval,
+    index_status: Arc<IndexStatus>,
 ) -> Result<(), tokio::task::JoinError> {
     let (indexer_wakeup_send, mut indexer_wakeup_recv) = mpsc::channel(10);
 
     std::thread::spawn(move || {
+        struct IndexGuard<'a>(&'a IndexStatus);
+
+        impl Drop for IndexGuard<'_> {
+            fn drop(&mut self) {
+                self.0.finish_run();
+            }
+        }
+
         loop {
             info!("Running periodic index");
-            crate::database::indexer::run(&scan_path, repository_list.as_deref(), &db);
+            {
+                index_status.start_run();
+                let _guard = IndexGuard(&index_status);
+                crate::database::indexer::run(
+                    &scan_path,
+                    repository_list.as_deref(),
+                    &db,
+                    &index_status,
+                );
+            }
             info!("Finished periodic index");
 
             if indexer_wakeup_recv.blocking_recv().is_none() {

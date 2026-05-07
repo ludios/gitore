@@ -24,6 +24,7 @@ use tracing::{error, info, info_span, instrument, trace, warn};
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::{
+    IndexStatus,
     database::schema::{
         commit::Commit,
         repository::{ArchivedRepository, Repository, RepositoryId},
@@ -34,21 +35,27 @@ use crate::{
 
 use super::schema::tree::{SortedTree, SortedTreeItem, Tree, TreeItem, TreeItemKind, TreeKey};
 
-pub fn run(scan_path: &Path, repository_list: Option<&Path>, db: &Arc<rocksdb::DB>) {
+pub fn run(
+    scan_path: &Path,
+    repository_list: Option<&Path>,
+    db: &Arc<rocksdb::DB>,
+    index_status: &IndexStatus,
+) {
     let span = info_span!("index_update");
     let _entered = span.enter();
 
     info!("Starting index update");
 
-	// TODO: Somewhere in here, we need to check repo.objects.store_ref().metrics().unused_slots
-	// for each repository, and close / reopen the repo with gixoxide to avoid running out of available
-	// slots. See codeberg.org/kallisti5/gitore/issues/22.
+    // TODO: Somewhere in here, we need to check repo.objects.store_ref().metrics().unused_slots
+    // for each repository, and close / reopen the repo with gixoxide to avoid running out of available
+    // slots. See codeberg.org/kallisti5/gitore/issues/22.
 
-    update_repository_metadata(scan_path, repository_list, db);
-    update_repository_reflog(scan_path, db.clone());
-    update_repository_tags(scan_path, db.clone());
+    update_repository_metadata(scan_path, repository_list, db, index_status);
+    update_repository_reflog(scan_path, db.clone(), index_status);
+    update_repository_tags(scan_path, db.clone(), index_status);
 
     info!("Flushing to disk");
+    index_status.begin_phase("flushing", 0);
 
     if let Err(error) = db.flush() {
         error!(%error, "Failed to flush database to disk");
@@ -58,14 +65,22 @@ pub fn run(scan_path: &Path, repository_list: Option<&Path>, db: &Arc<rocksdb::D
 }
 
 #[instrument(skip(db))]
-fn update_repository_metadata(scan_path: &Path, repository_list: Option<&Path>, db: &rocksdb::DB) {
+fn update_repository_metadata(
+    scan_path: &Path,
+    repository_list: Option<&Path>,
+    db: &rocksdb::DB,
+    index_status: &IndexStatus,
+) {
     let mut discovered = Vec::new();
     discover_repositories(scan_path, repository_list, &mut discovered);
+    index_status.begin_phase("metadata", discovered.len() as u64);
 
     for (repository_path, git_repository) in discovered {
         let Some(relative) = get_relative_path(scan_path, &repository_path) else {
             continue;
         };
+        let _repo_progress =
+            RepositoryProgressGuard::new(index_status, &relative.display().to_string());
 
         let id = match Repository::open(db, relative) {
             Ok(v) => v.map_or_else(RepositoryId::new, |v| {
@@ -137,7 +152,8 @@ fn find_last_committed_time(repo: &gix::Repository) -> Result<OffsetDateTime, an
         };
 
         let committer = commit.committer()?;
-        let offset = UtcOffset::from_whole_seconds(committer.time()?.offset).unwrap_or(UtcOffset::UTC);
+        let offset =
+            UtcOffset::from_whole_seconds(committer.time()?.offset).unwrap_or(UtcOffset::UTC);
         let committed_time = OffsetDateTime::from_unix_timestamp(committer.time()?.seconds)
             .unwrap_or(OffsetDateTime::UNIX_EPOCH)
             .to_offset(offset);
@@ -148,7 +164,7 @@ fn find_last_committed_time(repo: &gix::Repository) -> Result<OffsetDateTime, an
 }
 
 #[instrument(skip(db))]
-fn update_repository_reflog(scan_path: &Path, db: Arc<rocksdb::DB>) {
+fn update_repository_reflog(scan_path: &Path, db: Arc<rocksdb::DB>, index_status: &IndexStatus) {
     let repos = match Repository::fetch_all(&db) {
         Ok(v) => v,
         Err(error) => {
@@ -156,8 +172,10 @@ fn update_repository_reflog(scan_path: &Path, db: Arc<rocksdb::DB>) {
             return;
         }
     };
+    index_status.begin_phase("reflog", repos.len() as u64);
 
     for (relative_path, db_repository) in repos {
+        let _repo_progress = RepositoryProgressGuard::new(index_status, &relative_path);
         let Some(git_repository) = open_repo(scan_path, &relative_path, db_repository.get(), &db)
         else {
             continue;
@@ -203,10 +221,7 @@ fn update_repository_reflog(scan_path: &Path, db: Arc<rocksdb::DB>) {
             };
 
             let reference_name = reference.name();
-            if !matches!(
-                reference_name.category(),
-                Some(Category::LocalBranch)
-            ) {
+            if !matches!(reference_name.category(), Some(Category::LocalBranch)) {
                 continue;
             }
 
@@ -221,6 +236,7 @@ fn update_repository_reflog(scan_path: &Path, db: Arc<rocksdb::DB>) {
                 &git_repository,
                 false,
                 &submodules,
+                index_status,
             ) {
                 error!(%error, "Failed to update reflog for {relative_path}@{:?}", valid_references.last());
             }
@@ -241,6 +257,7 @@ fn branch_index_update(
     git_repository: &gix::Repository,
     force_reindex: bool,
     submodules: &BTreeMap<PathBuf, Url>,
+    index_status: &IndexStatus,
 ) -> Result<(), anyhow::Error> {
     info!("{}: Refreshing indexes", reference.name().shorten());
 
@@ -254,7 +271,10 @@ fn branch_index_update(
 
     let latest_indexed = if let Some(latest_indexed) = commit_tree.fetch_latest_one()? {
         if commit.id().as_bytes() == latest_indexed.get().hash.as_slice() {
-            info!("{}: No changes since last index", reference.name().shorten());
+            info!(
+                "{}: No changes since last index",
+                reference.name().shorten()
+            );
             return Ok(());
         }
 
@@ -269,14 +289,23 @@ fn branch_index_update(
     let mut i = 0;
 
     // Reversing in memory isn't the best, but rev_walk can only transverse "into the past"
-    let revwalk_iter = git_repository.rev_walk([commit.id()]).all()?.collect::<Vec<_>>().into_iter().rev();
-    for revwalk in revwalk_iter {
+    let revwalk = git_repository
+        .rev_walk([commit.id()])
+        .all()?
+        .collect::<Vec<_>>();
+    let reference_name = reference.name().shorten().to_string();
+    let _reference_progress =
+        ReferenceProgressGuard::new(index_status, &reference_name, revwalk.len() as u64);
+    let mut processed_commits = 0;
+
+    for revwalk in revwalk.into_iter().rev() {
         for revs in &revwalk.into_iter().chunks(250) {
             if ((i + 1) % 1_000) == 0 {
                 info!("{}: {} commits ingested", reference.name().shorten(), i + 1);
             }
             let mut batch = WriteBatch::default();
             for rev in revs {
+                processed_commits += 1;
                 if let (false, Some(latest_indexed)) = (seen, &latest_indexed) {
                     if rev.id.as_bytes() == latest_indexed.get().hash.as_slice() {
                         seen = true;
@@ -301,13 +330,17 @@ fn branch_index_update(
                 )?;
                 i += 1;
             }
+            index_status.update_reference_progress(processed_commits, i);
             commit_tree.update_counter(tree_len + i, &mut batch)?;
             db.write_without_wal(batch)?;
         }
     }
 
     if !seen && !force_reindex {
-        warn!("{}: Detected converged history, forcing reindex", reference.name().shorten());
+        warn!(
+            "{}: Detected converged history, forcing reindex",
+            reference.name().shorten()
+        );
 
         return branch_index_update(
             reference,
@@ -317,6 +350,7 @@ fn branch_index_update(
             git_repository,
             true,
             submodules,
+            index_status,
         );
     }
 
@@ -457,7 +491,7 @@ impl PathVisitorHandler for TreeItemIndexerVisitor<'_> {
 }
 
 #[instrument(skip(db))]
-fn update_repository_tags(scan_path: &Path, db: Arc<rocksdb::DB>) {
+fn update_repository_tags(scan_path: &Path, db: Arc<rocksdb::DB>, index_status: &IndexStatus) {
     let repos = match Repository::fetch_all(&db) {
         Ok(v) => v,
         Err(error) => {
@@ -465,8 +499,10 @@ fn update_repository_tags(scan_path: &Path, db: Arc<rocksdb::DB>) {
             return;
         }
     };
+    index_status.begin_phase("tags", repos.len() as u64);
 
     for (relative_path, db_repository) in repos {
+        let _repo_progress = RepositoryProgressGuard::new(index_status, &relative_path);
         let Some(git_repository) = open_repo(scan_path, &relative_path, db_repository.get(), &db)
         else {
             continue;
@@ -528,6 +564,40 @@ fn tag_index_scan(
     }
 
     Ok(())
+}
+
+struct RepositoryProgressGuard<'a> {
+    index_status: &'a IndexStatus,
+}
+
+impl<'a> RepositoryProgressGuard<'a> {
+    fn new(index_status: &'a IndexStatus, repository: &str) -> Self {
+        index_status.begin_repository(repository);
+        Self { index_status }
+    }
+}
+
+impl Drop for RepositoryProgressGuard<'_> {
+    fn drop(&mut self) {
+        self.index_status.finish_repository();
+    }
+}
+
+struct ReferenceProgressGuard<'a> {
+    index_status: &'a IndexStatus,
+}
+
+impl<'a> ReferenceProgressGuard<'a> {
+    fn new(index_status: &'a IndexStatus, reference: &str, total_commits: u64) -> Self {
+        index_status.begin_reference(reference, total_commits);
+        Self { index_status }
+    }
+}
+
+impl Drop for ReferenceProgressGuard<'_> {
+    fn drop(&mut self) {
+        self.index_status.clear_reference();
+    }
 }
 
 #[instrument(skip(git_repository, tag_tree))]
@@ -625,14 +695,12 @@ fn get_relative_path<'a>(relative_to: &Path, full_path: &'a Path) -> Option<&'a 
 /// Helps reduce the frequency of repo reopens to enlarge slots in gitoxide
 /// see https://github.com/GitoxideLabs/gitoxide/issues/1788
 fn gix_open_options() -> gix::open::Options {
-	gix::open::Options::default()
-		.object_store_slots(
-			gix::odb::store::init::Slots::AsNeededByDiskState {
-				multiplier: 1.5,
-				minimum: 512,
-			}
-		)
-		.open_path_as_is(true)
+    gix::open::Options::default()
+        .object_store_slots(gix::odb::store::init::Slots::AsNeededByDiskState {
+            multiplier: 1.5,
+            minimum: 512,
+        })
+        .open_path_as_is(true)
 }
 
 fn discover_repositories(
