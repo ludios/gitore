@@ -15,7 +15,7 @@ use serde::Deserialize;
 use threadpool::ThreadPool;
 
 const GRAMMAR_REPOSITORY_URL: &str = "https://github.com/helix-editor/helix";
-const GRAMMAR_REPOSITORY_REF: &str = "eb49c5e4e07b4d7c63b88371d3a6e542a140c6b3";
+const GRAMMAR_REPOSITORY_REF: &str = "7d92fbdadf3cdadd5d0d1e27c234c10b74c6613c";
 const GRAMMAR_REPOSITORY_CONFIG_PATH: &str = "languages.toml";
 
 static BLACKLISTED_MODULES: &[&str] = &[
@@ -29,6 +29,8 @@ static BLACKLISTED_MODULES: &[&str] = &[
     "wren",
     "bovex",
     "qmv",
+    // broken upstream (at least on my system with rust 1.93)
+    "perl",
     // requires conflicting highlighter
     "gjs",
     "gts",
