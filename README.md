@@ -8,6 +8,8 @@ A gitweb/cgit-like interface for the modern age. Written in Rust using Axum, git
 
 Includes a dark mode for late night committing.
 
+[✨Screenshots](docs/screenshots/)
+
 ## Table of Contents
 
 - [Features](#features)
