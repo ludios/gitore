@@ -21,6 +21,8 @@ Includes a dark mode for late night committing.
   - [Configuration](#configuration)
     - [Repository Description](#repository-description)
     - [Repository Owner](#repository-owner)
+- [Deployment](#deployment)
+  - [Docker](#docker)
 - [Contributing](#contributing)
 - [License](#license)
 - [Troubleshooting](#troubleshooting)
@@ -86,6 +88,11 @@ To assign an owner to a repository, edit the file named `config` inside the bare
 ```
 
 Replace `Al Gorithm` with the desired owner's name.
+
+## Deployment
+
+If you are putting gitore on the open internet, it is *strongly* recommended to put [Anubis](https://anubis.techaro.lol) in front of it.  While
+gitore can sustain a huge amount of rapid requests when compared to cgit, AI crawlers will quickly eat up large amounts of bandwidth from you.
 
 ### Docker
 
