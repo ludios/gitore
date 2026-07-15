@@ -39,8 +39,12 @@ impl Commit {
             message: message.body.map(ToString::to_string).unwrap_or_default(),
             committer: committer.try_into()?,
             author: author.try_into()?,
-            hash: match oid {
-                ObjectId::Sha1(d) => d,
+            hash: {
+                let hash: [u8; 20] = oid
+                    .as_slice()
+                    .try_into()
+                    .context("SHA-256 object IDs are not yet supported")?;
+                hash
             },
             tree,
         })

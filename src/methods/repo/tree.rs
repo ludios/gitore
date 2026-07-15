@@ -124,8 +124,13 @@ pub async fn handle(
     let db = db_orig.clone();
     let (query, repo, tree_id) = tokio::task::spawn_blocking(move || {
         let tree_id = if let Some(id) = query.id.as_deref() {
-            let hex = const_hex::decode_to_array(id).context("Failed to parse tree hash")?;
-            Tree::find(&db, ObjectId::Sha1(hex))
+            let oid = ObjectId::from_hex(id.as_bytes())
+                .context("Failed to parse tree hash")?;
+            anyhow::ensure!(
+                matches!(oid.kind(), gix::hash::Kind::Sha1),
+                "SHA-256 object IDs are not yet supported"
+            );
+            Tree::find(&db, oid)
                 .context("Failed to lookup tree")?
                 .context("Couldn't find tree with given id")?
         } else {

@@ -464,12 +464,13 @@ impl PathVisitorHandler for TreeItemIndexerVisitor<'_> {
                     url.scheme = Scheme::Https;
                 }
 
-                TreeItemKind::Submodule(match entry.oid.to_owned() {
-                    ObjectId::Sha1(oid) => super::schema::tree::Submodule {
+                match entry.oid.as_bytes().try_into() {
+                    Ok(oid) => TreeItemKind::Submodule(super::schema::tree::Submodule {
                         url: url.to_string(),
                         oid,
-                    },
-                })
+                    }),
+                    Err(_) => return gix::traverse::tree::visit::Action::Continue,
+                }
             }
             EntryKind::Tree => TreeItemKind::Tree,
         };
@@ -704,9 +705,13 @@ fn tag_target_commit(reference: &Reference<'_>) -> Result<Option<[u8; 20]>, anyh
         return Ok(None);
     };
 
-    Ok(Some(match commit.id().detach() {
-        ObjectId::Sha1(v) => v,
-    }))
+    let oid: [u8; 20] = commit
+        .id()
+        .detach()
+        .as_slice()
+        .try_into()
+        .context("SHA-256 object IDs are not yet supported")?;
+    Ok(Some(oid))
 }
 
 #[instrument(skip(tag_tree))]

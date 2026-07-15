@@ -344,7 +344,7 @@ impl OpenRepository {
                 .context("Couldn't find commit HEAD of repository refers to")?;
             let (diff_output, diff_stats) = fetch_diff_and_stats(&repo, &commit, highlighted)?;
 
-            let oid = take_oid(commit.id);
+            let oid = take_oid(commit.id)?;
             let inner = Yoke::try_attach_to_cart(commit.detach().data, |commit| {
                 CommitInner::new(CommitRef::from_bytes(commit)?, oid)
             })?;
@@ -436,7 +436,7 @@ impl OpenRepository {
                     let (diff_output, diff_stats) =
                         fetch_diff_and_stats(&repo, &commit, highlighted)?;
 
-                    let oid = take_oid(commit.id);
+                    let oid = take_oid(commit.id)?;
 
                     let inner = Yoke::try_attach_to_cart(commit.detach().data, |commit| {
                         CommitInner::new(CommitRef::from_bytes(commit)?, oid)
@@ -475,10 +475,10 @@ fn lightweight_tag_object_data(
     Ok(format!("object {target}\ntype {target_kind}\ntag {tag_name}\n\n").into_bytes())
 }
 
-fn take_oid(v: ObjectId) -> [u8; 20] {
-    match v {
-        ObjectId::Sha1(v) => v,
-    }
+fn take_oid(v: ObjectId) -> Result<[u8; 20]> {
+    v.as_slice()
+        .try_into()
+        .map_err(|_| anyhow!("SHA-256 object IDs are not yet supported"))
 }
 
 const BUFFER_CAP: usize = 512 * 1024;
