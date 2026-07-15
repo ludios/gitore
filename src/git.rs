@@ -1158,7 +1158,10 @@ impl<'a> SyntaxHighlightedDiffFormatter<'a> {
 
     fn write(&self, output: &mut String, class: &str, data: &str) {
         write!(output, r#"<span class="diff-{class}">"#).unwrap();
-        format_file_inner(output, data, FileIdentifier::Path(self.path), false).unwrap();
+        if let Err(error) = format_file_inner(output, data, FileIdentifier::Path(self.path), false) {
+            tracing::warn!(?error, "Syntax highlighting failed for diff line, falling back to plain text");
+            v_htmlescape::b_escape(data.as_bytes(), output);
+        }
         output.push_str("</span>");
     }
 }
