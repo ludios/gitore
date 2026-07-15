@@ -48,6 +48,6 @@
 <pre>{{ commit.get().body_html_links()|escape("none") }}</pre>
 
 <h3>Diff</h3>
-<pre class="diff">{{ commit.diff_stats|safe }}
+<pre class="diff">{{ commit.diff_stats }}
 {{ commit.diff|safe }}</pre>
 {% endblock %}
