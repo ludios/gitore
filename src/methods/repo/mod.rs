@@ -58,6 +58,17 @@ pub async fn service(mut request: Request<Body>) -> Response {
     } = parse_uri(request.uri().path().trim_matches('/'));
 
     let uri = Path::new(uri).clean();
+
+    // Reject paths that escape scan_path via parent directory components.
+    // path_clean resolves embedded ".." (e.g., "foo/../bar" -> "bar"),
+    // so any remaining ParentDir components are unresolvable upward traversal.
+    if uri
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return RepositoryNotFound.into_response();
+    }
+
     let path = scan_path.join(&uri);
 
     let db = request
