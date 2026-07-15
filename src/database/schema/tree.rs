@@ -194,7 +194,7 @@ impl TreeItem {
             None => {
                 let iterator = database.prefix_iterator_cf(cf, digest.to_ne_bytes());
 
-                (iterator, Either::Left(Either::Left(digest.to_be_bytes())))
+                (iterator, Either::Left(Either::Left(digest.to_ne_bytes())))
             }
             Some([]) => {
                 let mut buffer = [0_u8; std::mem::size_of::<u64>() + std::mem::size_of::<usize>()];
