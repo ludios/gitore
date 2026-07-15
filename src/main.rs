@@ -496,7 +496,8 @@ async fn run_indexer(
                 }
 
                 if indexer_wakeup_send.send(()).await.is_err() {
-                    error!("Indexing thread has died and is no longer accepting wakeup messages");
+                    error!("Indexing thread has died, shutting down indexer");
+                    break;
                 }
             }
         }
