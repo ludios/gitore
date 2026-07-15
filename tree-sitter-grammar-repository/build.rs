@@ -31,6 +31,7 @@ static BLACKLISTED_MODULES: &[&str] = &[
     "qmv",
     // broken upstream (at least on my system with rust 1.93)
     "perl",
+    "solidity",
     // requires conflicting highlighter
     "gjs",
     "gts",
