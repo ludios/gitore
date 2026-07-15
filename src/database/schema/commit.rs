@@ -10,7 +10,7 @@ use yoke::{Yoke, Yokeable};
 
 use crate::database::schema::{
     Yoked,
-    prefixes::{COMMIT_COUNT_FAMILY, COMMIT_FAMILY},
+    prefixes::{COMMIT_COUNT_FAMILY, COMMIT_FAMILY, prefix_delete_range_end},
     repository::RepositoryId,
 };
 
@@ -103,14 +103,15 @@ impl CommitTree {
     }
 
     pub fn drop_commits(&self) -> anyhow::Result<()> {
-        let mut to = self.prefix.clone();
-        *to.last_mut().unwrap() += 1;
+        let to = prefix_delete_range_end(&self.prefix)
+            .context("prefix overflow in drop_commits")?;
 
         let commit_cf = self
             .db
             .cf_handle(COMMIT_FAMILY)
             .context("commit column family missing")?;
-        self.db.delete_range_cf(commit_cf, &self.prefix, &to)?;
+        self.db
+            .delete_range_cf(commit_cf, self.prefix.as_ref(), to.as_ref())?;
 
         let commit_count_cf = self
             .db

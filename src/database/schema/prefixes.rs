@@ -5,3 +5,15 @@ pub const TAG_FAMILY: &str = "tag";
 pub const REFERENCE_FAMILY: &str = "repository_refs";
 pub const TREE_FAMILY: &str = "tree";
 pub const TREE_ITEM_FAMILY: &str = "tree_item";
+
+pub fn prefix_delete_range_end(prefix: &[u8]) -> Option<Vec<u8>> {
+    let mut end = prefix.to_vec();
+    for byte in end.iter_mut().rev() {
+        if *byte < 0xFF {
+            *byte += 1;
+            return Some(end);
+        }
+        *byte = 0;
+    }
+    None
+}
