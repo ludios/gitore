@@ -420,18 +420,28 @@ impl OpenRepository {
         commit: &str,
         highlighted: bool,
     ) -> Result<Arc<Commit>, Arc<anyhow::Error>> {
-        let commit = ObjectId::from_str(commit)
-            .map_err(anyhow::Error::from)
-            .map_err(Arc::new)?;
+        let is_full_hash = commit.len() == gix::hash::Kind::Sha1.len_in_hex();
+        let commit = commit.to_string();
 
         let git = self.git.clone();
 
+        let commit_id = {
+            let self_clone = self.clone();
+            tokio::task::spawn_blocking(move || {
+                let repo = self_clone.repo.to_thread_local();
+                resolve_commit_id(&repo, &commit, is_full_hash)
+            })
+            .await
+            .context("Failed to join Tokio task")?
+            .map_err(Arc::new)?
+        };
+
         git.commits
-            .try_get_with((commit, highlighted), async move {
+            .try_get_with((commit_id, highlighted), async move {
                 tokio::task::spawn_blocking(move || {
                     let repo = self.repo.to_thread_local();
 
-                    let commit = repo.find_commit(commit)?;
+                    let commit = repo.find_commit(commit_id)?;
 
                     let (diff_output, diff_stats) =
                         fetch_diff_and_stats(&repo, &commit, highlighted)?;
@@ -473,6 +483,32 @@ fn lightweight_tag_object_data(
     }
 
     Ok(format!("object {target}\ntype {target_kind}\ntag {tag_name}\n\n").into_bytes())
+}
+
+fn resolve_commit_id(
+    repo: &gix::Repository,
+    commit: &str,
+    is_full_hash: bool,
+) -> Result<ObjectId> {
+    if is_full_hash {
+        return ObjectId::from_str(commit).context("Invalid commit hash");
+    }
+
+    anyhow::ensure!(
+        commit.len() >= 6,
+        "Commit hashes must be at least 6 characters long"
+    );
+
+    let prefix = gix::hash::Prefix::from_hex(commit).context("Invalid commit hash")?;
+
+    match repo.objects.lookup_prefix(prefix, None) {
+        Ok(Some(Ok(oid))) => Ok(oid),
+        Ok(Some(Err(()))) => Err(anyhow!(
+            "Commit hash '{commit}' is ambiguous, please specify more characters"
+        )),
+        Ok(None) => Err(anyhow!("Couldn't find commit with hash '{commit}'")),
+        Err(err) => Err(anyhow!("Failed to resolve commit hash '{commit}': {err}")),
+    }
 }
 
 fn take_oid(v: ObjectId) -> Result<[u8; 20]> {
