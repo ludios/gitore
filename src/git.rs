@@ -939,11 +939,11 @@ fn fetch_diff_and_stats(
         let local_changes = diff.insertions + diff.deletions;
         let width = WIDTH.min(local_changes);
 
-        // Calculate proportions of `+` and `-` within the total width
-        let addition_width = (width * diff.insertions) / total_changes;
-        let deletion_width = (width * diff.deletions) / total_changes;
-
-        // Handle edge case where total width is less than total changes
+        // Calculate proportions of `+` and `-` within the total width.
+        // A change with no insertions or deletions (e.g. a mode-only change)
+        // makes the total 0, in which case both widths are 0.
+        let addition_width = (width * diff.insertions).checked_div(total_changes).unwrap_or(0);
+        let deletion_width = (width * diff.deletions).checked_div(total_changes).unwrap_or(0);
         let remaining_width = width - (addition_width + deletion_width);
         let adjusted_addition_width = addition_width + remaining_width.min(diff.insertions);
         let adjusted_deletion_width =
@@ -1237,7 +1237,7 @@ impl Callback for SyntaxHighlightedDiffFormatter<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::lightweight_tag_object_data;
+    use super::{fetch_diff_and_stats, lightweight_tag_object_data};
     use gix::{bstr::ByteSlice, object::Kind, objs::TagRef};
     use std::{
         fs,
@@ -1316,5 +1316,24 @@ mod tests {
         let repo = gix::open(&repo_dir.path).unwrap();
 
         assert!(lightweight_tag_object_data(&repo, "refs/tags/ann", "ann").is_err());
+    }
+
+    #[test]
+    fn mode_only_change_does_not_panic() {
+        let repo_dir = TempRepo::new();
+
+        // flip the blob mode in the index without touching the working tree
+        git(&repo_dir.path, &["update-index", "--chmod=+x", "README.md"]);
+        git(&repo_dir.path, &["commit", "-m", "chmod"]);
+
+        let repo = gix::open(&repo_dir.path).unwrap();
+        let mut head = repo.head().unwrap();
+        let commit = head.peel_to_commit_in_place().unwrap();
+
+        let (diff_output, diff_stats) = fetch_diff_and_stats(&repo, &commit, false).unwrap();
+
+        assert!(diff_output.contains("diff --git a/README.md b/README.md"));
+        assert!(diff_stats.contains("README.md | 0"));
+        assert!(diff_stats.contains("1 file changed"));
     }
 }
