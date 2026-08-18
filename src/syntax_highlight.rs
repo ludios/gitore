@@ -196,9 +196,9 @@ pub fn format_file_inner(
 
     let Some(config) = config else {
         for (i, line) in content.lines().enumerate() {
-            out.push_str(&render_line_prefix(code_tag, i));
+            out.push_str(&render_line_prefix(code_tag, i + 1));
             v_htmlescape::b_escape(line.as_bytes(), out);
-            out.push_str(&render_line_suffix(code_tag, i));
+            out.push_str(&render_line_suffix(code_tag, i + 1));
         }
 
         return Ok(());
@@ -282,4 +282,24 @@ pub fn format_file_inner(
     })?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{FileIdentifier, format_file};
+
+    #[test]
+    fn line_numbers_start_at_one_without_highlighter() {
+        let out = format_file(
+            "one\ntwo\n",
+            FileIdentifier::Path(Path::new("foo.unknown_ext")),
+        )
+        .unwrap();
+
+        assert!(out.contains(">1<"), "missing line number 1: {out:?}");
+        assert!(out.contains(">2<"), "missing line number 2: {out:?}");
+        assert!(!out.contains(">0<"), "line number 0 present: {out:?}");
+    }
 }
