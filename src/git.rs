@@ -122,10 +122,10 @@ impl Git {
             .open_repositories
             .try_get_with_by_ref(&repo_path, async move {
                 tokio::task::spawn_blocking(move || {
-                    gix::open::Options::isolated()
-                        .open_path_as_is(true)
-                        .open(&repo)
-                        .map(gix::Repository::into_sync)
+                    ThreadSafeRepository::open_opts(
+                        &repo,
+                        gix::open::Options::isolated().open_path_as_is(true),
+                    )
                 })
                 .await
                 .context("Failed to join Tokio task")
