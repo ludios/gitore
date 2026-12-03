@@ -9,7 +9,7 @@ use yoke::{Yoke, Yokeable};
 use crate::database::schema::{
     Yoked,
     commit::CommitTree,
-    prefixes::{COMMIT_FAMILY, REFERENCE_FAMILY, REPOSITORY_FAMILY, TAG_FAMILY, prefix_delete_range_end},
+    prefixes::{REFERENCE_FAMILY, REPOSITORY_FAMILY},
     tag::TagTree,
 };
 
@@ -98,35 +98,6 @@ impl Repository {
 }
 
 impl ArchivedRepository {
-    pub fn delete<P: AsRef<Path>>(&self, database: &rocksdb::DB, path: P) -> Result<()> {
-        let start_id = self.id.0.to_native().to_be_bytes();
-
-        let Some(end_id) = prefix_delete_range_end(&start_id) else {
-            return delete_by_iteration(self, database, path);
-        };
-
-        // delete commits
-        let commit_cf = database
-            .cf_handle(COMMIT_FAMILY)
-            .context("commit column family missing")?;
-        database.delete_range_cf(commit_cf, start_id.as_ref(), end_id.as_ref())?;
-
-        // delete tags
-        let tag_cf = database
-            .cf_handle(TAG_FAMILY)
-            .context("tag column family missing")?;
-        database.delete_range_cf(tag_cf, start_id.as_ref(), end_id.as_ref())?;
-
-        // delete self
-        let repo_cf = database
-            .cf_handle(REPOSITORY_FAMILY)
-            .context("repository column family missing")?;
-        let path = path.as_ref().to_str().context("invalid path")?;
-        database.delete_cf(repo_cf, path)?;
-
-        Ok(())
-    }
-
     pub fn commit_tree(&self, database: Arc<rocksdb::DB>, reference: &str) -> CommitTree {
         CommitTree::new(database, RepositoryId(self.id.0.to_native()), reference)
     }
@@ -188,48 +159,4 @@ impl Deref for RepositoryId {
     fn deref(&self) -> &Self::Target {
         &self.0
     }
-}
-
-fn delete_by_iteration<P: AsRef<Path>>(
-    repository: &ArchivedRepository,
-    database: &rocksdb::DB,
-    path: P,
-) -> Result<()> {
-    use rocksdb::IteratorMode;
-
-    let start_id = repository.id.0.to_native().to_be_bytes();
-
-    let commit_cf = database
-        .cf_handle(COMMIT_FAMILY)
-        .context("commit column family missing")?;
-    let commit_keys: Vec<Box<[u8]>> = database
-        .iterator_cf(commit_cf, IteratorMode::From(&start_id, rocksdb::Direction::Forward))
-        .filter_map(Result::ok)
-        .take_while(|(key, _)| key.starts_with(&start_id))
-        .map(|(key, _)| key)
-        .collect();
-    for key in commit_keys {
-        database.delete_cf(commit_cf, &key)?;
-    }
-
-    let tag_cf = database
-        .cf_handle(TAG_FAMILY)
-        .context("tag column family missing")?;
-    let tag_keys: Vec<Box<[u8]>> = database
-        .iterator_cf(tag_cf, IteratorMode::From(&start_id, rocksdb::Direction::Forward))
-        .filter_map(Result::ok)
-        .take_while(|(key, _)| key.starts_with(&start_id))
-        .map(|(key, _)| key)
-        .collect();
-    for key in tag_keys {
-        database.delete_cf(tag_cf, &key)?;
-    }
-
-    let repo_cf = database
-        .cf_handle(REPOSITORY_FAMILY)
-        .context("repository column family missing")?;
-    let path = path.as_ref().to_str().context("invalid path")?;
-    database.delete_cf(repo_cf, path)?;
-
-    Ok(())
 }

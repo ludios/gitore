@@ -180,8 +180,7 @@ fn update_repository_reflog(scan_path: &Path, db: Arc<rocksdb::DB>, index_status
 
     for (relative_path, db_repository) in repos {
         let _repo_progress = RepositoryProgressGuard::new(index_status, &relative_path);
-        let Some(git_repository) = open_repo(scan_path, &relative_path, db_repository.get(), &db)
-        else {
+        let Some(git_repository) = open_repo(scan_path, &relative_path) else {
             continue;
         };
 
@@ -526,8 +525,7 @@ fn update_repository_tags(scan_path: &Path, db: Arc<rocksdb::DB>, index_status: 
 
     for (relative_path, db_repository) in repos {
         let _repo_progress = RepositoryProgressGuard::new(index_status, &relative_path);
-        let Some(git_repository) = open_repo(scan_path, &relative_path, db_repository.get(), &db)
-        else {
+        let Some(git_repository) = open_repo(scan_path, &relative_path) else {
             continue;
         };
 
@@ -722,27 +720,23 @@ fn tag_index_delete(tag_name: &str, tag_tree: &TagTree) -> Result<(), anyhow::Er
     Ok(())
 }
 
-#[instrument(skip(scan_path, db_repository, db))]
+/// Opens an indexed repository for the reflog and tag passes.
+///
+/// `scan_path`: the directory given by `--scan-path`.
+/// `relative_path`: the repository's path inside `scan_path`, which is also its key in the index.
+///
+/// Returns `None` (after logging why) if the repository can't be opened. Its index stays, even if
+/// its directory is gone, because a scan path on an unmounted volume would otherwise lose the
+/// index of every repository in it.
+#[instrument(skip(scan_path))]
 fn open_repo<P: AsRef<Path> + Debug>(
     scan_path: &Path,
     relative_path: P,
-    db_repository: &ArchivedRepository,
-    db: &rocksdb::DB,
 ) -> Option<gix::Repository> {
-    let path = scan_path.join(relative_path.as_ref());
-    match gix::open_opts(&path, gix_open_options()) {
+    match gix::open_opts(scan_path.join(relative_path.as_ref()), gix_open_options()) {
         Ok(mut v) => {
             v.object_cache_size(10 * 1024 * 1024);
             Some(v)
-        }
-        Err(_) if matches!(std::fs::exists(&path), Ok(false)) => {
-            warn!("Repository gone from disk, removing from db");
-
-            if let Err(error) = db_repository.delete(db, relative_path) {
-                warn!(%error, "Failed to delete dangling index");
-            }
-
-            None
         }
         Err(error) => {
             warn!(%error, "Failed to reindex, skipping");
