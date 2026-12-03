@@ -4,7 +4,7 @@ FROM docker.io/rust:1.100 AS builder
 WORKDIR /usr/src/gitore
 COPY . .
 RUN apt-get update && apt-get install -y librocksdb9.1 librocksdb-dev llvm llvm-dev clang libclang-dev
-RUN cargo install --path .
+RUN cargo install --locked --path .
 
 ### Release Stage
 
