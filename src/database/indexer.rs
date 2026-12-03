@@ -807,23 +807,23 @@ fn discover_repositories(
     };
 
     for dir in dirs {
-        match gix::open_opts(&dir, gix_open_options()) {
-            Ok(_) => discovered_repos.push(dir),
-            // gix classifies "not a git repository" as not-found.
-            Err(error) if error.is_not_found() && repository_list.is_none() => {
-                discover_repositories(&dir, None, discovered_repos);
-            }
+        let Err(error) = gix::open_opts(&dir, gix_open_options()) else {
+            discovered_repos.push(dir);
+            continue;
+        };
 
-            Err(error) if error.is_not_found() => {
-                warn!(
-                    %error,
-                    "Repository list points to directory which isn't a Git repository: {}",
-                    dir.display()
-                );
-            }
-            Err(error) => {
-                warn!(%error, "Failed to open repository {} for indexing", dir.display());
-            }
+        // gix_open_options() opens the path as is, so `dir` isn't a repository at all if this
+        // check fails.
+        if gix::discover::is_git(&dir).is_ok() {
+            warn!(%error, "Failed to open repository {} for indexing", dir.display());
+        } else if repository_list.is_none() {
+            discover_repositories(&dir, None, discovered_repos);
+        } else {
+            warn!(
+                %error,
+                "Repository list points to directory which isn't a Git repository: {}",
+                dir.display()
+            );
         }
     }
 }
