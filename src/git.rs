@@ -57,7 +57,19 @@ fn escape(text: &str, dest: &mut Vec<u8>) {
     }
 }
 
-/// Find links in a BStr, make them clickable
+/// The schemes of the URLs that `linkify` makes clickable. A link with another scheme, such as
+/// `javascript:`, could run script when someone clicks it.
+const LINK_SCHEMES: [&str; 5] = ["http", "https", "ftp", "git", "ssh"];
+
+/// Returns whether the scheme of `url` is one of `LINK_SCHEMES`.
+fn has_link_scheme(url: &str) -> bool {
+    let Some((scheme, _)) = url.split_once(':') else {
+        return false;
+    };
+    LINK_SCHEMES.iter().any(|s| s.eq_ignore_ascii_case(scheme))
+}
+
+/// Returns `text` as HTML, in which each URL with one of `LINK_SCHEMES` is a link.
 pub fn linkify(text: &BStr) -> BString {
     let mut link_finder = LinkFinder::new();
     link_finder.url_must_have_scheme(true);
@@ -65,10 +77,9 @@ pub fn linkify(text: &BStr) -> BString {
     let mut bytes = Vec::new();
     for span in link_finder.spans(&text.to_string()) {
         match span.kind() {
-            Some(LinkKind::Url) => {
-                let url = span.as_str().to_string();
+            Some(LinkKind::Url) if has_link_scheme(span.as_str()) => {
                 bytes.extend_from_slice(b"<a href=\"");
-                escape(&url, &mut bytes);
+                escape(span.as_str(), &mut bytes);
                 bytes.extend_from_slice(b"\" target=\"_blank\">");
                 escape(span.as_str(), &mut bytes);
                 bytes.extend_from_slice(b"</a>");
@@ -1272,8 +1283,12 @@ impl DiffFormatter for SyntaxHighlightedDiffFormatter<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{fetch_diff_and_stats, lightweight_tag_object_data};
-    use gix::{bstr::ByteSlice, object::Kind, objs::TagRef};
+    use super::{fetch_diff_and_stats, lightweight_tag_object_data, linkify};
+    use gix::{
+        bstr::{BStr, ByteSlice},
+        object::Kind,
+        objs::TagRef,
+    };
     use std::{
         fs,
         path::{Path, PathBuf},
@@ -1370,6 +1385,20 @@ mod tests {
         assert!(diff_output.contains("diff --git a/README.md b/README.md"));
         assert!(diff_stats.contains("README.md | 0"));
         assert!(diff_stats.contains("1 file changed"));
+    }
+
+    #[test]
+    fn linkify_links_only_safe_schemes() {
+        let text = "see https://a.example/?x=1&y and javascript://b/%0Aalert(1)";
+        let html = linkify(BStr::new(text));
+
+        assert_eq!(
+            html,
+            concat!(
+                r#"see <a href="https://a.example/?x=1&amp;y" target="_blank">"#,
+                "https://a.example/?x=1&amp;y</a> and javascript://b/%0Aalert(1)",
+            )
+        );
     }
 
     #[test]
