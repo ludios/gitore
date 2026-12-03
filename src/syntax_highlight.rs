@@ -214,7 +214,7 @@ pub fn format_file_inner(
     HIGHLIGHTER.with_borrow_mut(|highlighter| {
         highlighter.parser().reset();
 
-        let spans = highlighter.highlight(config, content.as_bytes(), None, |injection| {
+        let spans = highlighter.highlight(config, content.as_bytes(), None, None, |injection| {
             debug!(injection, "Highlighter switch requested");
             fetch_highlighter_config_by_token(injection)
         });

@@ -81,7 +81,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = [
   "fmt",
 ] }
 tree-sitter-grammar-repository = { path = "./tree-sitter-grammar-repository" }
-tree-sitter-highlight = "0.26"
+tree-sitter-highlight = "0.27"
 unix_mode = "0.1"
 uuid = { version = "1.11", features = ["v4"] }
 v_htmlescape = "1.0"
