@@ -43,7 +43,7 @@ pub async fn handle(
         .await
         .context("Failed to join Tokio task")??;
 
-    // rocksdb returned the keys already ordered for us so group_by is a nice
+    // rocksdb returned the keys already ordered for us so chunk_by is a nice
     // operation we can use here to avoid writing into a map to group. though,
     // now that i think about it it might act a little bit strangely when mixing
     // root repositories and nested repositories. we're going to have to prefix
@@ -51,7 +51,7 @@ pub async fn handle(
     // as a TODO.
     let repositories = fetched
         .iter()
-        .group_by(|(k, _)| memchr::memrchr(b'/', k.as_bytes()).map_or("", |idx| &k[..idx]));
+        .chunk_by(|(k, _)| memchr::memrchr(b'/', k.as_bytes()).map_or("", |idx| &k[..idx]));
 
     Ok(into_response(View {
         repositories: Either::Left(repositories.into_iter()).into(),
