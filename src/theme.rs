@@ -11,8 +11,8 @@ use serde::{
 #[derive(Deserialize)]
 pub struct Theme {
     palette: hashbrown::HashMap<String, String>,
-    /// The style of each highlight scope (e.g. `keyword.control`). It is sorted so that
-    /// `build_css` writes the same CSS (and thus the same content hash in its URL) on every start.
+    /// The style of each scope in the theme (e.g. `keyword.control` or `ui.background`), sorted
+    /// by scope name so that `build_css` writes the rules in the same order every time.
     #[serde(flatten)]
     definitions: BTreeMap<String, PaletteReference>,
 }

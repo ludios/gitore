@@ -160,9 +160,11 @@ impl From<OffsetDateTime> for Timestamp {
 mod tests {
     use super::truncate_commit_summary;
 
-    /// Runs the `truncate_commit_summary` filter on `summary`, as a template would.
+    /// Runs the `truncate_commit_summary` filter on `summary`.
     fn truncate(summary: &str) -> String {
-        truncate_commit_summary::default().execute(summary, &()).unwrap()
+        truncate_commit_summary::default()
+            .execute(summary, &())
+            .unwrap()
     }
 
     #[test]
