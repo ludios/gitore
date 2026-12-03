@@ -1,13 +1,13 @@
 use std::{
+    borrow::Cow,
     cell::RefCell,
-    collections::HashMap,
-    fmt::Write as FmtWrite,
-    io::{ErrorKind, Write as IoWrite},
+    collections::BTreeMap,
+    fmt::{self, Write as FmtWrite},
     path::Path,
     sync::LazyLock,
 };
 
-use comrak::adapters::SyntaxHighlighterAdapter;
+use comrak::adapters::{SyntaxHighlightMeta, SyntaxHighlighterAdapter};
 use tracing::{debug, error};
 use tree_sitter_grammar_repository::{Grammar, Language};
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
@@ -131,28 +131,34 @@ pub struct ComrakHighlightAdapter;
 impl SyntaxHighlighterAdapter for ComrakHighlightAdapter {
     fn write_highlighted(
         &self,
-        output: &mut dyn IoWrite,
-        lang: Option<&str>,
-        code: &str,
-    ) -> std::io::Result<()> {
-        let out = format_file(code, FileIdentifier::Token(lang.unwrap_or_default()))
-            .map_err(|e| std::io::Error::new(ErrorKind::Other, e))?;
-        output.write_all(out.as_bytes())
+        output: &mut dyn fmt::Write,
+        highlight: &SyntaxHighlightMeta<'_>,
+    ) -> fmt::Result {
+        let out = format_file(highlight.code, FileIdentifier::Token(highlight.lang)).map_err(
+            |error| {
+                // fmt::Error can't carry the error, so log it here.
+                error!(?error, "Failed to highlight a code block");
+                fmt::Error
+            },
+        )?;
+        output.write_str(&out)
     }
 
     fn write_pre_tag(
         &self,
-        output: &mut dyn IoWrite,
-        _attributes: HashMap<String, String>,
-    ) -> std::io::Result<()> {
-        write!(output, "<pre>")
+        output: &mut dyn fmt::Write,
+        _highlight: &SyntaxHighlightMeta<'_>,
+        _attributes: BTreeMap<&str, Cow<'_, str>>,
+    ) -> fmt::Result {
+        output.write_str("<pre>")
     }
 
     fn write_code_tag(
         &self,
-        _output: &mut dyn IoWrite,
-        _attributes: HashMap<String, String>,
-    ) -> std::io::Result<()> {
+        _output: &mut dyn fmt::Write,
+        _highlight: &SyntaxHighlightMeta<'_>,
+        _attributes: BTreeMap<&str, Cow<'_, str>>,
+    ) -> fmt::Result {
         Ok(())
     }
 }
