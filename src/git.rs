@@ -8,7 +8,7 @@ use gix::{
     actor::SignatureRef,
     bstr::{BStr, BString, ByteSlice, ByteVec},
     diff::blob::{
-        Diff, InternedInput, UnifiedDiff,
+        InternedInput, UnifiedDiff, diff_with_slider_heuristics,
         platform::prepare_diff::Operation,
         unified_diff::{ConsumeHunk, ContextSize, DiffLineKind, HunkHeader},
     },
@@ -1156,7 +1156,7 @@ impl<F: DiffFormatter> DiffBuilder<'_, F> {
                 let old_source = simdutf8::basic::from_utf8(old_data)?;
                 let new_source = simdutf8::basic::from_utf8(new_data)?;
                 let input = InternedInput::new(old_source, new_source);
-                let blob_diff = Diff::compute(algorithm, &input);
+                let blob_diff = diff_with_slider_heuristics(algorithm, &input);
                 let hunk_writer = HunkWriter {
                     output: &mut *self.output,
                     formatter: &self.formatter,
