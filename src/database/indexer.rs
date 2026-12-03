@@ -730,7 +730,7 @@ fn open_repo<P: AsRef<Path> + Debug>(
     db: &rocksdb::DB,
 ) -> Option<gix::Repository> {
     let path = scan_path.join(relative_path.as_ref());
-    match gix::open(&path) {
+    match gix::open_opts(&path, gix_open_options()) {
         Ok(mut v) => {
             v.object_cache_size(10 * 1024 * 1024);
             Some(v)
