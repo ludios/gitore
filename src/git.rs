@@ -999,9 +999,15 @@ struct FileDiff {
     deletions: usize,
 }
 
+/// Writes a diff to a `String`, as plain text or as HTML.
+///
+/// Every text argument is plain text, and file paths in it come from the repository, so an HTML
+/// formatter must escape them.
 trait DiffFormatter {
+    /// Writes one line of a file's header (e.g. `--- a/src/main.rs`) to `output`.
     fn file_header(&self, output: &mut String, data: fmt::Arguments<'_>);
 
+    /// Writes a notice that the binary files `left` and `right` (paths, or `/dev/null`) differ.
     fn binary(
         &self,
         output: &mut String,
@@ -1236,8 +1242,8 @@ impl<'a> SyntaxHighlightedDiffFormatter<'a> {
 
 impl DiffFormatter for SyntaxHighlightedDiffFormatter<'_> {
     fn file_header(&self, output: &mut String, data: Arguments<'_>) {
-        write!(output, r#"<span class="diff-file-header">"#).unwrap();
-        write!(output, "{data}").unwrap();
+        output.push_str(r#"<span class="diff-file-header">"#);
+        v_htmlescape::escape_string(&data.to_string(), output);
         output.push_str("</span>\n");
     }
 
@@ -1249,6 +1255,8 @@ impl DiffFormatter for SyntaxHighlightedDiffFormatter<'_> {
         _left_content: &[u8],
         _right_content: &[u8],
     ) {
+        let left = v_htmlescape::escape_fmt(left);
+        let right = v_htmlescape::escape_fmt(right);
         write!(output, "Binary files {left} and {right} differ").unwrap();
     }
 
@@ -1362,5 +1370,22 @@ mod tests {
         assert!(diff_output.contains("diff --git a/README.md b/README.md"));
         assert!(diff_stats.contains("README.md | 0"));
         assert!(diff_stats.contains("1 file changed"));
+    }
+
+    #[test]
+    fn highlighted_diff_escapes_file_paths() {
+        let repo_dir = TempRepo::new();
+        fs::write(repo_dir.path.join("<i>text"), "a\n").unwrap();
+        fs::write(repo_dir.path.join("<i>binary"), b"\0\x01").unwrap();
+        git(&repo_dir.path, &["add", "."]);
+        git(&repo_dir.path, &["commit", "-m", "add"]);
+
+        let repo = gix::open(&repo_dir.path).unwrap();
+        let commit = repo.head().unwrap().peel_to_commit().unwrap();
+        let (diff_output, _) = fetch_diff_and_stats(&repo, &commit, true).unwrap();
+
+        assert!(!diff_output.contains("<i>"), "{diff_output}");
+        assert!(diff_output.contains("diff --git a&#x2f;&lt;i&gt;text"));
+        assert!(diff_output.contains("&#x2f;dev&#x2f;null and b&#x2f;&lt;i&gt;binary differ"));
     }
 }
