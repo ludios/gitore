@@ -1,4 +1,7 @@
-use std::fmt::{Formatter, Write};
+use std::{
+    collections::BTreeMap,
+    fmt::{Formatter, Write},
+};
 
 use serde::{
     Deserialize, Deserializer,
@@ -8,8 +11,10 @@ use serde::{
 #[derive(Deserialize)]
 pub struct Theme {
     palette: hashbrown::HashMap<String, String>,
+    /// The style of each highlight scope (e.g. `keyword.control`). It is sorted so that
+    /// `build_css` writes the same CSS (and thus the same content hash in its URL) on every start.
     #[serde(flatten)]
-    definitions: hashbrown::HashMap<String, PaletteReference>,
+    definitions: BTreeMap<String, PaletteReference>,
 }
 
 pub enum PaletteReference {
