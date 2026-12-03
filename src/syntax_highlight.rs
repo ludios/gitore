@@ -197,7 +197,7 @@ pub fn format_file_inner(
     let Some(config) = config else {
         for (i, line) in content.lines().enumerate() {
             out.push_str(&render_line_prefix(code_tag, i + 1));
-            v_htmlescape::b_escape(line.as_bytes(), out);
+            v_htmlescape::escape_string(line, out);
             out.push_str(&render_line_suffix(code_tag, i + 1));
         }
 
@@ -224,7 +224,7 @@ pub fn format_file_inner(
                 for line in content.lines() {
                     line_number = line_number + 1;
                     out.push_str(&render_line_prefix(code_tag, line_number));
-                    v_htmlescape::b_escape(line.as_bytes(), out);
+                    v_htmlescape::escape_string(line, out);
                     out.push_str(&render_line_suffix(code_tag, line_number));
                 }
 
@@ -253,7 +253,7 @@ pub fn format_file_inner(
                             line_number = line_number + 1;
                             out.push_str(&render_line_prefix(code_tag, line_number));
                         }
-                        v_htmlescape::b_escape(line.as_bytes(), out);
+                        v_htmlescape::escape_string(line, out);
                     }
 
                     if content.ends_with('\n') {
