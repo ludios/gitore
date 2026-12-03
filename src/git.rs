@@ -7,7 +7,11 @@ use gix::{
     ObjectId, ThreadSafeRepository,
     actor::SignatureRef,
     bstr::{BStr, BString, ByteSlice, ByteVec},
-    diff::blob::{Sink, platform::prepare_diff::Operation},
+    diff::blob::{
+        Diff, InternedInput, UnifiedDiff,
+        platform::prepare_diff::Operation,
+        unified_diff::{ConsumeHunk, ContextSize, DiffLineKind, HunkHeader},
+    },
     object::Kind,
     objs::{CommitRef, TagRef, tree::EntryRef},
     prelude::TreeEntryRefExt,
@@ -21,7 +25,7 @@ use std::{
     collections::VecDeque,
     ffi::OsStr,
     fmt::{self, Arguments, Write},
-    io::ErrorKind,
+    io::{self, ErrorKind},
     iter::Copied,
     path::{Path, PathBuf},
     str::FromStr,
@@ -37,7 +41,6 @@ use yoke::{Yoke, Yokeable};
 use crate::{
     methods::filters::DisplayHexBuffer,
     syntax_highlight::{ComrakHighlightAdapter, FileIdentifier, format_file, format_file_inner},
-    unified_diff_builder::{Callback, UnifiedDiffBuilder},
 };
 
 /// Escape essential html
@@ -122,6 +125,7 @@ impl Git {
                     gix::open::Options::isolated()
                         .open_path_as_is(true)
                         .open(&repo)
+                        .map(gix::Repository::into_sync)
                 })
                 .await
                 .context("Failed to join Tokio task")
@@ -232,8 +236,9 @@ impl OpenRepository {
                     })?,
             };
 
+            let object_hash = repo.object_hash();
             Yoke::try_attach_to_cart(tag, move |tag| {
-                let tag = TagRef::from_bytes(tag)?;
+                let tag = TagRef::from_bytes(tag, object_hash)?;
 
                 let tagged_object = match tag.target_kind {
                     Kind::Commit => Some(TaggedObject::Commit(tag.target)),
@@ -243,7 +248,7 @@ impl OpenRepository {
 
                 Ok::<_, anyhow::Error>(DetailedTag {
                     name: tag_name,
-                    tagger: tag.tagger.map(TryInto::try_into).transpose()?,
+                    tagger: tag.tagger()?.map(TryInto::try_into).transpose()?,
                     tagged_object,
                     message: tag.message,
                 })
@@ -341,8 +346,9 @@ impl OpenRepository {
             let (diff_output, diff_stats) = fetch_diff_and_stats(&repo, &commit, highlighted)?;
 
             let oid = take_oid(commit.id)?;
+            let object_hash = commit.id.kind();
             let inner = Yoke::try_attach_to_cart(commit.detach().data, |commit| {
-                CommitInner::new(CommitRef::from_bytes(commit)?, oid)
+                CommitInner::new(CommitRef::from_bytes(commit, object_hash)?, oid)
             })?;
 
             Ok(Commit {
@@ -443,9 +449,10 @@ impl OpenRepository {
                         fetch_diff_and_stats(&repo, &commit, highlighted)?;
 
                     let oid = take_oid(commit.id)?;
+                    let object_hash = commit.id.kind();
 
                     let inner = Yoke::try_attach_to_cart(commit.detach().data, |commit| {
-                        CommitInner::new(CommitRef::from_bytes(commit)?, oid)
+                        CommitInner::new(CommitRef::from_bytes(commit, object_hash)?, oid)
                     })?;
 
                     Ok(Arc::new(Commit {
@@ -530,11 +537,11 @@ impl PathVisitorHandler for ArchivalVisitor<'_> {
         let entry = entry.attach(self.repository);
 
         let Ok(object) = entry.object() else {
-            return Action::Continue;
+            return Action::Continue(true);
         };
 
         if object.kind != Kind::Blob {
-            return Action::Continue;
+            return Action::Continue(true);
         }
 
         let blob = object.into_blob();
@@ -542,7 +549,7 @@ impl PathVisitorHandler for ArchivalVisitor<'_> {
         let mut header = tar::Header::new_gnu();
         if let Err(error) = header.set_path(path.to_path_lossy()) {
             warn!(%error, "Attempted to write invalid path to archive");
-            return Action::Continue;
+            return Action::Continue(true);
         }
         header.set_size(blob.data.len() as u64);
         #[allow(clippy::cast_sign_loss)]
@@ -551,18 +558,18 @@ impl PathVisitorHandler for ArchivalVisitor<'_> {
 
         if let Err(error) = self.archive.append(&header, blob.data.as_slice()) {
             warn!(%error, "Failed to append to archive");
-            return Action::Cancel;
+            return Action::Break(());
         }
 
         if self.archive.get_ref().get_ref().get_ref().len() >= BUFFER_CAP {
             let b = self.archive.get_mut().get_mut().get_mut().split().freeze();
 
             if self.res.blocking_send(Ok(b)).is_err() {
-                return Action::Cancel;
+                return Action::Break(());
             }
         }
 
-        Action::Continue
+        Action::Continue(true)
     }
 }
 
@@ -797,8 +804,8 @@ impl<'a> CommitInner<'a> {
     pub fn new(commit: gix::worktree::object::CommitRef<'a>, oid: [u8; 20]) -> Result<Self> {
         let message = commit.message();
         Ok(CommitInner {
-            author: CommitUser::try_from(commit.author)?,
-            committer: CommitUser::try_from(commit.committer)?,
+            author: CommitUser::try_from(commit.author()?)?,
+            committer: CommitUser::try_from(commit.committer()?)?,
             oid,
             tree: commit.tree,
             parents: commit.parents.into_inner().map_or_else(
@@ -888,9 +895,10 @@ fn fetch_diff_and_stats(
         &current_tree,
         &mut repo.diff_resource_cache_for_tree_diff()?,
         |change| {
-            if highlight {
+            let action = if highlight {
                 DiffBuilder {
                     output: &mut diff_output,
+                    object_hash: repo.object_hash(),
                     resource_cache: &mut resource_cache,
                     diffs: &mut diffs,
                     formatter: SyntaxHighlightedDiffFormatter::new(
@@ -901,12 +909,14 @@ fn fetch_diff_and_stats(
             } else {
                 DiffBuilder {
                     output: &mut diff_output,
+                    object_hash: repo.object_hash(),
                     resource_cache: &mut resource_cache,
                     diffs: &mut diffs,
                     formatter: PlainDiffFormatter,
                 }
                 .handle(change)
-            }
+            };
+            action.map_err(|error| gix::Error::from_boxed(error.into()))
         },
     )?;
 
@@ -1000,23 +1010,57 @@ trait DiffFormatter {
         left_content: &[u8],
         right_content: &[u8],
     );
+
+    /// Writes one line of a hunk to `output`.
+    ///
+    /// `kind`: whether the line is context, or was added or removed.
+    /// `data`: the line, including its line terminator (if any).
+    fn line(&self, output: &mut String, kind: DiffLineKind, data: &str);
+}
+
+/// A [`ConsumeHunk`] that writes each hunk of a blob diff to `output` with `formatter`.
+struct HunkWriter<'a, F> {
+    output: &'a mut String,
+    formatter: &'a F,
+}
+
+impl<F: DiffFormatter> ConsumeHunk for HunkWriter<'_, F> {
+    type Out = ();
+
+    fn consume_hunk(
+        &mut self,
+        header: HunkHeader,
+        lines: &[(DiffLineKind, &[u8])],
+    ) -> io::Result<()> {
+        writeln!(self.output, "{header}").unwrap();
+        for &(kind, line) in lines {
+            // The diffed blobs were valid UTF-8, and splitting them at line ends keeps it so.
+            let line = std::str::from_utf8(line).map_err(io::Error::other)?;
+            self.formatter.line(self.output, kind, line);
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Self::Out {}
 }
 
 struct DiffBuilder<'a, F> {
     output: &'a mut String,
+    /// The repository's hash kind, whose null id stands for a missing side of a change.
+    object_hash: gix::hash::Kind,
     resource_cache: &'a mut gix::diff::blob::Platform,
     diffs: &'a mut Vec<FileDiff>,
     formatter: F,
 }
 
-impl<F: DiffFormatter + Callback> DiffBuilder<'_, F> {
+impl<F: DiffFormatter> DiffBuilder<'_, F> {
     #[allow(clippy::too_many_lines)]
     fn handle(
         &mut self,
         change: gix::object::tree::diff::Change<'_, '_, '_>,
     ) -> Result<gix::object::tree::diff::Action> {
         if !change.entry_mode().is_blob_or_symlink() {
-            return Ok(gix::object::tree::diff::Action::Continue);
+            return Ok(gix::object::tree::diff::Action::Continue(()));
         }
 
         let mut diff = FileDiff {
@@ -1026,7 +1070,13 @@ impl<F: DiffFormatter + Callback> DiffBuilder<'_, F> {
         };
         let change = change.diff(self.resource_cache)?;
 
-        let prep = change.resource_cache.prepare_diff()?;
+        let prep = change
+            .resource_cache
+            .prepare_diff()
+            .map_err(gix::Exn::into_error)?;
+        let null_id = self.object_hash.null_ref();
+        let old_id = prep.old.id.unwrap_or(null_id);
+        let new_id = prep.new.id.unwrap_or(null_id);
 
         self.formatter.file_header(
             self.output,
@@ -1036,12 +1086,12 @@ impl<F: DiffFormatter + Callback> DiffBuilder<'_, F> {
             ),
         );
 
-        if prep.old.id.is_null() {
+        if old_id.is_null() {
             self.formatter.file_header(
                 self.output,
                 format_args!("new file mode {}", prep.new.mode.as_octal_str()),
             );
-        } else if prep.new.id.is_null() {
+        } else if new_id.is_null() {
             self.formatter.file_header(
                 self.output,
                 format_args!("deleted file mode {}", prep.old.mode.as_octal_str()),
@@ -1072,26 +1122,29 @@ impl<F: DiffFormatter + Callback> DiffBuilder<'_, F> {
             ("", BStr::new(&[]))
         };
 
-        let old_path = if prep.old.id.is_null() {
+        let old_path = if old_id.is_null() {
             Cow::Borrowed("/dev/null")
         } else {
             Cow::Owned(format!("a/{}", prep.old.rela_path))
         };
 
-        let new_path = if prep.new.id.is_null() {
+        let new_path = if new_id.is_null() {
             Cow::Borrowed("/dev/null")
         } else {
             Cow::Owned(format!("b/{}", prep.new.rela_path))
         };
 
         match prep.operation {
-            Operation::InternalDiff { algorithm } => {
+            Operation::InternalDiff {
+                algorithm,
+                change: text_change,
+            } => {
                 self.formatter.file_header(
                     self.output,
                     format_args!(
                         "index {}..{}{index_suffix_sep}{index_suffix}",
-                        prep.old.id.to_hex_with_len(7),
-                        prep.new.id.to_hex_with_len(7)
+                        old_id.to_hex_with_len(7),
+                        new_id.to_hex_with_len(7)
                     ),
                 );
                 self.formatter
@@ -1099,32 +1152,26 @@ impl<F: DiffFormatter + Callback> DiffBuilder<'_, F> {
                 self.formatter
                     .file_header(self.output, format_args!("+++ {new_path}"));
 
-                let old_source = gix::diff::blob::sources::lines_with_terminator(
-                    simdutf8::basic::from_utf8(prep.old.data.as_slice().unwrap_or_default())?,
-                );
-                let new_source = gix::diff::blob::sources::lines_with_terminator(
-                    simdutf8::basic::from_utf8(prep.new.data.as_slice().unwrap_or_default())?,
-                );
-                let input = gix::diff::blob::intern::InternedInput::new(old_source, new_source);
+                let (old_data, new_data) = text_change.patch_data();
+                let old_source = simdutf8::basic::from_utf8(old_data)?;
+                let new_source = simdutf8::basic::from_utf8(new_data)?;
+                let input = InternedInput::new(old_source, new_source);
+                let blob_diff = Diff::compute(algorithm, &input);
+                let hunk_writer = HunkWriter {
+                    output: &mut *self.output,
+                    formatter: &self.formatter,
+                };
+                UnifiedDiff::new(&blob_diff, &input, hunk_writer, ContextSize::symmetrical(3))
+                    .consume()?;
 
-                let output = gix::diff::blob::diff(
-                    algorithm,
-                    &input,
-                    UnifiedDiffBuilder::with_writer(&input, &mut *self.output, &mut self.formatter)
-                        .with_counter(),
-                );
-
-                diff.deletions += output.removals as usize;
-                diff.insertions += output.insertions as usize;
+                diff.deletions += blob_diff.count_removals() as usize;
+                diff.insertions += blob_diff.count_additions() as usize;
             }
-            Operation::ExternalCommand { .. } => {}
+            Operation::ExternalCommand { .. } | Operation::NeitherExists => {}
             Operation::SourceOrDestinationIsBinary => {
                 self.formatter.file_header(
                     self.output,
-                    format_args!(
-                        "index {}..{}{index_suffix_sep}{index_suffix}",
-                        prep.old.id, prep.new.id,
-                    ),
+                    format_args!("index {old_id}..{new_id}{index_suffix_sep}{index_suffix}"),
                 );
 
                 self.formatter.binary(
@@ -1140,7 +1187,7 @@ impl<F: DiffFormatter + Callback> DiffBuilder<'_, F> {
         self.diffs.push(diff);
 
         self.resource_cache.clear_resource_cache_keep_allocation();
-        Ok(gix::object::tree::diff::Action::Continue)
+        Ok(gix::object::tree::diff::Action::Continue(()))
     }
 }
 
@@ -1162,19 +1209,9 @@ impl DiffFormatter for PlainDiffFormatter {
         // todo: actually perform the diff and write a `GIT binary patch` out
         writeln!(output, "Binary files {left} and {right} differ").unwrap();
     }
-}
 
-impl Callback for PlainDiffFormatter {
-    fn addition(&mut self, data: &str, dst: &mut String) {
-        write!(dst, "+{data}").unwrap();
-    }
-
-    fn remove(&mut self, data: &str, dst: &mut String) {
-        write!(dst, "-{data}").unwrap();
-    }
-
-    fn context(&mut self, data: &str, dst: &mut String) {
-        write!(dst, " {data}").unwrap();
+    fn line(&self, output: &mut String, kind: DiffLineKind, data: &str) {
+        write!(output, "{}{data}", kind.to_prefix()).unwrap();
     }
 }
 
@@ -1214,19 +1251,14 @@ impl DiffFormatter for SyntaxHighlightedDiffFormatter<'_> {
     ) {
         write!(output, "Binary files {left} and {right} differ").unwrap();
     }
-}
 
-impl Callback for SyntaxHighlightedDiffFormatter<'_> {
-    fn addition(&mut self, data: &str, dst: &mut String) {
-        self.write(dst, "add-line", data);
-    }
-
-    fn remove(&mut self, data: &str, dst: &mut String) {
-        self.write(dst, "remove-line", data);
-    }
-
-    fn context(&mut self, data: &str, dst: &mut String) {
-        self.write(dst, "context", data);
+    fn line(&self, output: &mut String, kind: DiffLineKind, data: &str) {
+        let class = match kind {
+            DiffLineKind::Add => "add-line",
+            DiffLineKind::Remove => "remove-line",
+            DiffLineKind::Context => "context",
+        };
+        self.write(output, class, data);
     }
 }
 
@@ -1286,7 +1318,7 @@ mod tests {
 
         let repo = gix::open(&repo_dir.path).unwrap();
         let bytes = lightweight_tag_object_data(&repo, "refs/tags/lw", "lw").unwrap();
-        let tag = TagRef::from_bytes(&bytes).unwrap();
+        let tag = TagRef::from_bytes(&bytes, repo.object_hash()).unwrap();
 
         assert_eq!(tag.target_kind, Kind::Commit);
         assert_eq!(
@@ -1323,7 +1355,7 @@ mod tests {
 
         let repo = gix::open(&repo_dir.path).unwrap();
         let mut head = repo.head().unwrap();
-        let commit = head.peel_to_commit_in_place().unwrap();
+        let commit = head.peel_to_commit().unwrap();
 
         let (diff_output, diff_stats) = fetch_diff_and_stats(&repo, &commit, false).unwrap();
 

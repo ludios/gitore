@@ -322,8 +322,8 @@ fn branch_index_update(
             let commit = rev.object()?;
             let oid = commit.id;
             let commit = commit.decode()?;
-            let author = commit.author();
-            let committer = commit.committer();
+            let author = commit.author()?;
+            let committer = commit.committer()?;
 
             let tree = git_repository.find_tree(commit.tree())?;
             let tree_id = index_tree(
@@ -430,7 +430,7 @@ impl PathVisitorHandler for TreeHasherVisitor<'_> {
     ) -> gix::traverse::tree::visit::Action {
         self.hasher.update(path);
         self.hasher.update(&entry.mode.value().to_ne_bytes());
-        gix::traverse::tree::visit::Action::Continue
+        gix::traverse::tree::visit::Action::Continue(true)
     }
 }
 
@@ -457,7 +457,7 @@ impl PathVisitorHandler for TreeItemIndexerVisitor<'_> {
                     .get(&path.to_path_lossy().into_owned())
                     .cloned()
                 else {
-                    return gix::traverse::tree::visit::Action::Continue;
+                    return gix::traverse::tree::visit::Action::Continue(true);
                 };
 
                 if matches!(url.scheme, Scheme::Git | Scheme::Ssh) {
@@ -469,7 +469,7 @@ impl PathVisitorHandler for TreeItemIndexerVisitor<'_> {
                         url: url.to_string(),
                         oid,
                     }),
-                    Err(_) => return gix::traverse::tree::visit::Action::Continue,
+                    Err(_) => return gix::traverse::tree::visit::Action::Continue(true),
                 }
             }
             EntryKind::Tree => TreeItemKind::Tree,
@@ -509,7 +509,7 @@ impl PathVisitorHandler for TreeItemIndexerVisitor<'_> {
         )
         .expect("failed to insert TreeItem");
 
-        gix::traverse::tree::visit::Action::Continue
+        gix::traverse::tree::visit::Action::Continue(true)
     }
 }
 
@@ -729,12 +729,13 @@ fn open_repo<P: AsRef<Path> + Debug>(
     db_repository: &ArchivedRepository,
     db: &rocksdb::DB,
 ) -> Option<gix::Repository> {
-    match gix::open(scan_path.join(relative_path.as_ref())) {
+    let path = scan_path.join(relative_path.as_ref());
+    match gix::open(&path) {
         Ok(mut v) => {
             v.object_cache_size(10 * 1024 * 1024);
             Some(v)
         }
-        Err(gix::open::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+        Err(_) if matches!(std::fs::exists(&path), Ok(false)) => {
             warn!("Repository gone from disk, removing from db");
 
             if let Err(error) = db_repository.delete(db, relative_path) {
@@ -814,12 +815,14 @@ fn discover_repositories(
     for dir in dirs {
         match gix::open_opts(&dir, gix_open_options()) {
             Ok(_) => discovered_repos.push(dir),
-            Err(gix::open::Error::NotARepository { .. }) if repository_list.is_none() => {
+            // gix classifies "not a git repository" as not-found.
+            Err(error) if error.is_not_found() && repository_list.is_none() => {
                 discover_repositories(&dir, None, discovered_repos);
             }
 
-            Err(gix::open::Error::NotARepository { .. }) => {
+            Err(error) if error.is_not_found() => {
                 warn!(
+                    %error,
                     "Repository list points to directory which isn't a Git repository: {}",
                     dir.display()
                 );

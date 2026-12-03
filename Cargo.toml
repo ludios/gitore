@@ -38,11 +38,12 @@ const-hex = "1.14"
 const_format = "0.2"
 flate2 = "1.0"
 futures-util = "0.3"
-gix = { version = "0.73", default-features = false, features = [
+gix = { version = "0.91", default-features = false, features = [
   "tracing",
   "parallel",
   "blob-diff",
   "revision",
+  "sha1",
 ] }
 hashbrown = { version = "0.17", default-features = false, features = [
   "serde",
@@ -89,7 +90,7 @@ xxhash-rust = { version = "0.8.15", features = ["const_xxh3", "xxh3"] }
 yoke = { version = "0.8", features = ["derive"] }
 
 [features]
-zlib-ng = ["flate2/zlib-ng", "gix/zlib-ng"]
+zlib-ng = ["flate2/zlib-ng"]
 
 [build-dependencies]
 anyhow = "1.0"
