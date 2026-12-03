@@ -44,9 +44,9 @@ gix = { version = "0.73", default-features = false, features = [
   "blob-diff",
   "revision",
 ] }
-hashbrown = { version = "0.14", default-features = false, features = [
+hashbrown = { version = "0.17", default-features = false, features = [
   "serde",
-  "ahash",
+  "default-hasher",
 ] }
 httparse = "1.10"
 humantime = "2.2"
