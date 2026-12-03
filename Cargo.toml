@@ -51,7 +51,7 @@ hashbrown = { version = "0.14", default-features = false, features = [
 httparse = "1.10"
 humantime = "2.2"
 itertools = "0.15"
-linkify = "0.10.0"
+linkify = "0.12"
 md5 = "0.8"
 memchr = "2.7"
 moka = { version = "0.12.11", features = ["future"] }
