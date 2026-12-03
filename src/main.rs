@@ -358,7 +358,10 @@ async fn main() -> Result<(), anyhow::Error> {
         )
         .route("/api/scan-status", get(methods::api::scan_status))
         .fallback(methods::repo::service)
-        .layer(TimeoutLayer::new(args.request_timeout.into()))
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            args.request_timeout.into(),
+        ))
         .layer(layer_fn(LoggingMiddleware))
         .layer(Extension(index_status))
         .layer(Extension(Arc::new(Git::new())))
