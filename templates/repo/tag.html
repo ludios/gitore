@@ -1,5 +1,5 @@
-{% import "macros/link.html" as link %}
 {% extends "repo/base.html" %}
+{% import "macros/link.html" as link %}
 
 {% block content %}
 <div class="table-responsive">
@@ -25,7 +25,7 @@
             <td>
                 {% match tagged_object %}
                     {% when crate::git::TaggedObject::Commit with (commit) %}
-                        <a href="/{{ repo.display() }}/commit?id={{ commit }}{% call link::maybe_branch_suffix(branch) %}">commit {{ commit|truncate(10) }}...</a>
+                        <a href="/{{ repo.display() }}/commit?id={{ commit }}{{ link::maybe_branch_suffix(branch) }}">commit {{ commit|truncate(10) }}...</a>
                     {% when crate::git::TaggedObject::Tree with (tree) %}
                         tree {{ tree }}
                 {% endmatch %}

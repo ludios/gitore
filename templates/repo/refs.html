@@ -1,12 +1,12 @@
-{% import "macros/refs.html" as refs %}
 {% extends "repo/base.html" %}
+{% import "macros/refs.html" as refs %}
 
 {% block refs_nav_class %}active{% endblock %}
 
 {% block content %}
 <div class="table-responsive">
 <table class="repositories">
-    {% call refs::branch_table(refs.heads) %}
+    {{ refs::branch_table(refs.heads) }}
 
     {%- if !refs.tags.is_empty() %}
     <tbody>
@@ -18,7 +18,7 @@
     </tr>
     </tbody>
 
-    {%- call refs::tag_table(refs.tags) -%}
+    {{- refs::tag_table(refs.tags) -}}
     {%- endif %}
 </table>
 </div>

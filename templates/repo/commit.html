@@ -1,5 +1,5 @@
-{% import "macros/link.html" as link %}
 {% extends "repo/base.html" %}
+{% import "macros/link.html" as link %}
 
 {% block head %}
     <link rel="stylesheet" type="text/css" href="/highlight-{{ crate::HIGHLIGHT_CSS_HASH.get().unwrap() }}.css" />
@@ -24,16 +24,16 @@
     </tr>
     <tr>
         <th>commit</th>
-        <td colspan="2"><pre><a href="/{{ repo.display() }}/commit?id={{ commit.get().oid() }}{% call link::maybe_branch_suffix(branch) %}" class="no-style">{{ commit.get().oid() }}</a> <a href="/{{ repo.display() }}/patch?id={{ commit.get().oid() }}">[patch]</a></pre></td>
+        <td colspan="2"><pre><a href="/{{ repo.display() }}/commit?id={{ commit.get().oid() }}{{ link::maybe_branch_suffix(branch) }}" class="no-style">{{ commit.get().oid() }}</a> <a href="/{{ repo.display() }}/patch?id={{ commit.get().oid() }}">[patch]</a></pre></td>
     </tr>
     <tr>
         <th>tree</th>
-        <td colspan="2"><pre><a href="/{{ repo.display() }}/tree?id={{ commit.get().tree() }}{% call link::maybe_branch_suffix(branch) %}" class="no-style">{{ commit.get().tree() }}</a></pre></td>
+        <td colspan="2"><pre><a href="/{{ repo.display() }}/tree?id={{ commit.get().tree() }}{{ link::maybe_branch_suffix(branch) }}" class="no-style">{{ commit.get().tree() }}</a></pre></td>
     </tr>
     {%- for parent in commit.get().parents() %}
     <tr>
         <th>parent</th>
-        <td colspan="2"><pre><a href="/{{ repo.display() }}/commit?id={{ parent }}{% call link::maybe_branch_suffix(branch) %}" class="no-style">{{ parent }}</a></pre></td>
+        <td colspan="2"><pre><a href="/{{ repo.display() }}/commit?id={{ parent }}{{ link::maybe_branch_suffix(branch) }}" class="no-style">{{ parent }}</a></pre></td>
     </tr>
     {%- endfor %}
     <tr>

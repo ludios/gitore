@@ -1,7 +1,7 @@
+{% extends "repo/base.html" %}
 {% import "macros/link.html" as link %}
 {% import "macros/breadcrumbs.html" as breadcrumbs %}
 {% import "macros/sidebar_toggle.html" as sidebar_toggle %}
-{% extends "repo/base.html" %}
 
 {% block head %}
     <link rel="stylesheet" type="text/css" href="/highlight-{{ crate::HIGHLIGHT_CSS_HASH.get().unwrap() }}.css" />
@@ -11,15 +11,15 @@
 {% block tree_nav_class %}active{% endblock %}
 
 {% block subnav %}
-    {% call breadcrumbs::breadcrumbs(repo_path, filters::branch_query(branch.as_deref())) %}
+    {{ breadcrumbs::breadcrumbs(repo_path, filters::branch_query(branch.as_deref())) }}
 {% endblock %}
 
 {% block extra_nav_links %}
-    <a href="?raw=true{% call link::maybe_branch_suffix(branch) %}">plain</a>
+    <a href="?raw=true{{ link::maybe_branch_suffix(branch) }}">plain</a>
 {% endblock %}
 
 {% block content %}
-{% call sidebar_toggle::sidebar_toggle("Open file browser") %}
+{{ sidebar_toggle::sidebar_toggle("Open file browser") }}
 
 <div class="two-col">
     <div class="sidebar">

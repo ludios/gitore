@@ -1,15 +1,15 @@
+{% extends "repo/base.html" %}
 {% import "macros/breadcrumbs.html" as breadcrumbs %}
 {% import "macros/sidebar_toggle.html" as sidebar_toggle %}
-{% extends "repo/base.html" %}
 
 {% block tree_nav_class %}active{% endblock %}
 
 {% block subnav %}
-{% call breadcrumbs::breadcrumbs(repo_path, query) %}
+{{ breadcrumbs::breadcrumbs(repo_path, query) }}
 {% endblock %}
 
 {% block content %}
-{% call sidebar_toggle::sidebar_toggle("Open file browser") %}
+{{ sidebar_toggle::sidebar_toggle("Open file browser") }}
 <div class="two-col">
   <div class="sidebar">
       {{ FileTree::new(full_tree.get(), &self.repo, Default::default(), query, Some(repo_path)).render()?|safe }}

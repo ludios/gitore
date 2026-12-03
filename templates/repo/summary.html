@@ -1,12 +1,12 @@
-{% import "macros/refs.html" as refs %}
 {% extends "repo/base.html" %}
+{% import "macros/refs.html" as refs %}
 
 {% block summary_nav_class %}active{% endblock %}
 
 {% block content %}
 <div class="table-responsive">
 <table class="repositories">
-    {% call refs::branch_table(refs.heads.iter().take(10)) %}
+    {{ refs::branch_table(refs.heads.iter().take(10)) }}
     {%- if refs.heads.len() > 10 -%}
     <tbody>
     <tr class="no-background">
@@ -28,7 +28,7 @@
         </tr>
         </tbody>
 
-        {%- call refs::tag_table(refs.tags.iter().take(10)) -%}
+        {{- refs::tag_table(refs.tags.iter().take(10)) -}}
         {%- if refs.tags.len() > 10 -%}
         <tbody>
         <tr class="no-background">
@@ -50,7 +50,7 @@
     </tr>
     </tbody>
 
-    {% call refs::commit_table(commit_list.iter().take(10), true) %}
+    {{ refs::commit_table(commit_list.iter().take(10), true) }}
     {% if commit_list.len() > 10 %}
     <tbody>
     <tr class="no-background">
