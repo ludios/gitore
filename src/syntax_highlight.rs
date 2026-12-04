@@ -193,8 +193,13 @@ pub fn fetch_highlighter_config(
         .map(|idx| &HIGHLIGHTER_CONFIGS[idx])
 }
 
+/// Picks the highlighter for a language token, e.g. the `rust` of a fenced code block, or a
+/// language that an injection query asks for. Returns `None` if gitore doesn't know the language.
 pub fn fetch_highlighter_config_by_token(token: &str) -> Option<&'static HighlightConfiguration> {
-    Language::from_injection(token)
+    // As Helix does, try the languages' names before their injection regexes, which 88 of Helix's
+    // 332 languages lack (Perl's and Prolog's among them)
+    Language::from_name(token)
+        .or_else(|| Language::from_injection(token))
         .map(Language::grammar)
         .map(Grammar::idx)
         .map(|idx| &HIGHLIGHTER_CONFIGS[idx])
@@ -399,6 +404,14 @@ mod tests {
         // Other files of either language aren't sniffed
         assert_eq!(language("Foo.pm", prolog_source), perl);
         assert_eq!(language("foo.prolog", perl_source), prolog);
+    }
+
+    #[test]
+    fn tokens_can_name_a_language() {
+        for name in ["perl", "prolog"] {
+            let out = format_file("x(1).\n", FileIdentifier::Token(name)).unwrap();
+            assert!(out.contains(r#"class="highlight "#), "{name}: {out}");
+        }
     }
 
     #[test]
