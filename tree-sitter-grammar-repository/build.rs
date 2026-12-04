@@ -484,7 +484,7 @@ fn fetch_git_repository(url: &str, ref_: &str, destination: &Path) -> anyhow::Re
         .current_dir(destination)
         .output()?
         .stdout;
-    if res == ref_.as_bytes() {
+    if res.trim_ascii_end() == ref_.as_bytes() {
         return Ok(());
     }
 
