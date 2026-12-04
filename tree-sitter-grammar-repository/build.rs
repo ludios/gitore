@@ -20,8 +20,8 @@ const GRAMMAR_REPOSITORY_CONFIG_PATH: &str = "languages.toml";
 
 /// Names of grammars that every build leaves out (and with them, the languages that use them)
 static EXCLUDED: &[&str] = &[
-    // tree-sitter rejects a pattern in Helix's highlights.scm, which ends a grouping with an
-    // anchor: `((expression (identifier)) @type .)`
+    // tree-sitter 0.27 rejects a pattern in Helix's highlights.scm, which ends a grouping with an
+    // anchor: `((expression (identifier)) @type .)`; Helix's tree-sitter, 0.25.9, accepts it
     "solidity",
 ];
 
