@@ -18,15 +18,15 @@ const GRAMMAR_REPOSITORY_URL: &str = "https://github.com/helix-editor/helix";
 const GRAMMAR_REPOSITORY_REF: &str = "7d92fbdadf3cdadd5d0d1e27c234c10b74c6613c";
 const GRAMMAR_REPOSITORY_CONFIG_PATH: &str = "languages.toml";
 
-/// Grammars that no build includes, along with the languages that use them
+/// Names of grammars that every build leaves out (and with them, the languages that use them)
 static EXCLUDED: &[&str] = &[
     // tree-sitter rejects a pattern in Helix's highlights.scm, which ends a grouping with an
     // anchor: `((expression (identifier)) @type .)`
     "solidity",
 ];
 
-/// Grammars that the build without `TREE_SITTER_GRAMMAR_LIB_DIR`, which compiles the grammars
-/// itself, also leaves out, along with the languages that use them
+/// Names of grammars that the build without `TREE_SITTER_GRAMMAR_LIB_DIR`, which compiles the
+/// grammars itself, also leaves out (and with them, the languages that use them)
 static EXCLUDED_FROM_STATIC_BUILD: &[&str] = &[
     // all of these have some sort of conflict with higher value highlighters
     // when statically linking due to variations of:
@@ -120,10 +120,9 @@ fn main() -> anyhow::Result<()> {
 
     // Some languages don't have a grammar, and some grammars are left out above
     let grammar_names: Vec<&str> = config.grammar.iter().map(|v| v.name.as_str()).collect();
-    config.language.retain(|language| {
-        let grammar = language.grammar.as_deref().unwrap_or(&language.name);
-        grammar_names.contains(&grammar)
-    });
+    config
+        .language
+        .retain(|language| grammar_names.contains(&language.grammar_name()));
 
     let mut grammar_defs = Vec::new();
     for grammar in &config.grammar {
@@ -172,11 +171,8 @@ fn build_language_registry(
         let camel_cased_name = format_ident!("{}", language.name.to_upper_camel_case());
         camel.push(camel_cased_name.clone());
 
-        let grammar = language
-            .grammar
-            .as_deref()
-            .unwrap_or(language.name.as_str());
-        grammars.push(format_ident!("{}", grammar.to_upper_camel_case()));
+        let grammar = language.grammar_name().to_upper_camel_case();
+        grammars.push(format_ident!("{grammar}"));
 
         for ty in &language.file_types {
             match ty {
@@ -518,6 +514,13 @@ struct LanguageDefinition {
     injection_regex: Option<String>,
     file_types: Vec<FileType>,
     grammar: Option<String>,
+}
+
+impl LanguageDefinition {
+    /// The name of the grammar that the language uses
+    fn grammar_name(&self) -> &str {
+        self.grammar.as_deref().unwrap_or(&self.name)
+    }
 }
 
 #[derive(Deserialize)]
