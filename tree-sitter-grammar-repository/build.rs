@@ -44,28 +44,44 @@ static EXCLUDED_FROM_STATIC_BUILD: &[&str] = &[
     "gemini",
 ];
 
-/// Reads the languages and grammars defined in Helix's languages.toml.
+/// Reads the languages defined in Helix's languages.toml, and the grammars that Helix builds by
+/// default (all of them, except those that `use-grammars` leaves out).
 ///
 /// `path`: the path of languages.toml
 fn read_helix_languages(path: &Path) -> anyhow::Result<HelixLanguages> {
     let config =
         fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?;
 
-    // find the start of the language arrays & skip parsing everything before them (primarily because
-    // `basic_toml` can't handle some of the new syntax used in this file, and `toml` pulls in a lot
-    // of dependencies)
+    // `basic_toml` can't parse some of the `[language-server]` tables (and `toml` pulls in a lot
+    // of dependencies), so parse just the top-level keys, which come before the first table, and
+    // the `[[language]]` and `[[grammar]]` tables, which come after the first `[[language]]`
+    let top_level_end = if config.starts_with('[') {
+        0
+    } else {
+        memchr::memmem::find(config.as_bytes(), b"\n[").map_or(config.len(), |i| i + 1)
+    };
+    let top_level: HelixTopLevel = basic_toml::from_str(&config[..top_level_end])
+        .context("failed to parse the top-level keys of helix languages.toml")?;
+
     let language_defs_start = memchr::memmem::find(config.as_bytes(), b"[[language]]")
         .context("languages.toml is missing languages")?;
+    let mut languages: HelixLanguages = basic_toml::from_str(&config[language_defs_start..])
+        .context("failed to parse helix languages.toml")?;
 
-    basic_toml::from_str(&config[language_defs_start..])
-        .context("failed to parse helix languages.toml")
+    if let Some(selection) = top_level.use_grammars {
+        languages
+            .grammar
+            .retain(|grammar| selection.includes(&grammar.name));
+    }
+    Ok(languages)
 }
 
 fn main() -> anyhow::Result<()> {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").context("OUT_DIR not set by rustc")?);
 
-    // The directory with Helix's languages.toml, its queries, and a library for each of its
-    // grammars; when set, the Helix that it came from replaces the one at GRAMMAR_REPOSITORY_REF
+    // The directory with Helix's languages.toml, its queries, and a library for each grammar that
+    // Helix builds by default; when set, the Helix that it came from replaces the one at
+    // GRAMMAR_REPOSITORY_REF
     let lib_dir = std::env::var("TREE_SITTER_GRAMMAR_LIB_DIR").ok();
     println!("cargo::rerun-if-env-changed=TREE_SITTER_GRAMMAR_LIB_DIR");
 
@@ -527,6 +543,31 @@ enum GrammarSource {
     Local {
         path: PathBuf,
     },
+}
+
+/// The top-level keys of Helix's languages.toml that the build uses
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct HelixTopLevel {
+    use_grammars: Option<GrammarSelection>,
+}
+
+/// The grammars that Helix builds by default
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum GrammarSelection {
+    Only { only: Vec<String> },
+    Except { except: Vec<String> },
+}
+
+impl GrammarSelection {
+    /// Whether Helix builds the grammar named `name` by default
+    fn includes(&self, name: &str) -> bool {
+        match self {
+            Self::Only { only } => only.iter().any(|v| v == name),
+            Self::Except { except } => !except.iter().any(|v| v == name),
+        }
+    }
 }
 
 #[derive(Deserialize)]
