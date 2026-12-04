@@ -18,26 +18,16 @@ const GRAMMAR_REPOSITORY_URL: &str = "https://github.com/helix-editor/helix";
 const GRAMMAR_REPOSITORY_REF: &str = "7d92fbdadf3cdadd5d0d1e27c234c10b74c6613c";
 const GRAMMAR_REPOSITORY_CONFIG_PATH: &str = "languages.toml";
 
-static BLACKLISTED_MODULES: &[&str] = &[
-    // these languages all don't have corresponding grammars
-    "cabal",
-    "idris",
-    "llvm-mir-yaml",
-    "mint",
-    "hare",
-    "wren",
-    "bovex",
-    "qmv",
-    // broken upstream (at least on my system with rust 1.93)
+/// Grammars that no build includes, along with the languages that use them
+static EXCLUDED: &[&str] = &[
+    // tree-sitter rejects a pattern in Helix's highlights.scm, which ends a grouping with an
+    // anchor: `((expression (identifier)) @type .)`
     "solidity",
-    // requires conflicting highlighter
-    "gjs",
-    "gts",
-    // doesn't compile on macos
-    "gemini",
 ];
 
-static BLACKLISTED_FOR_STATIC_LINKING: &[&str] = &[
+/// Grammars that the build without `TREE_SITTER_GRAMMAR_LIB_DIR`, which compiles the grammars
+/// itself, also leaves out, along with the languages that use them
+static EXCLUDED_FROM_STATIC_BUILD: &[&str] = &[
     // all of these have some sort of conflict with higher value highlighters
     // when statically linking due to variations of:
     // https://github.com/ikatyang/tree-sitter-vue/issues/27
@@ -50,46 +40,48 @@ static BLACKLISTED_FOR_STATIC_LINKING: &[&str] = &[
     "llvm",
     "glimmer-javascript",
     "glimmer-typescript",
+    // doesn't compile on macos
+    "gemini",
 ];
+
+/// Reads the languages and grammars defined in Helix's languages.toml.
+///
+/// `path`: the path of languages.toml
+fn read_helix_languages(path: &Path) -> anyhow::Result<HelixLanguages> {
+    let config =
+        fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?;
+
+    // find the start of the language arrays & skip parsing everything before them (primarily because
+    // `basic_toml` can't handle some of the new syntax used in this file, and `toml` pulls in a lot
+    // of dependencies)
+    let language_defs_start = memchr::memmem::find(config.as_bytes(), b"[[language]]")
+        .context("languages.toml is missing languages")?;
+
+    basic_toml::from_str(&config[language_defs_start..])
+        .context("failed to parse helix languages.toml")
+}
 
 fn main() -> anyhow::Result<()> {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").context("OUT_DIR not set by rustc")?);
 
-    let root = std::env::var("TREE_SITTER_GRAMMAR_LIB_DIR").ok();
+    // The directory with Helix's languages.toml, its queries, and a library for each of its
+    // grammars; when set, the Helix that it came from replaces the one at GRAMMAR_REPOSITORY_REF
+    let lib_dir = std::env::var("TREE_SITTER_GRAMMAR_LIB_DIR").ok();
     println!("cargo::rerun-if-env-changed=TREE_SITTER_GRAMMAR_LIB_DIR");
 
-    let (root, dylib) = if let Some(root) = root.as_deref() {
-        (Path::new(root), true)
-    } else {
-        (out_dir.as_path(), false)
-    };
+    let (mut config, query_path) = if let Some(lib_dir) = lib_dir.as_deref() {
+        let lib_dir = Path::new(lib_dir);
+        let mut config = read_helix_languages(&lib_dir.join("languages.toml"))?;
+        config
+            .grammar
+            .retain(|grammar| !EXCLUDED.contains(&grammar.name.as_str()));
 
-    let (config, query_path) = if dylib {
-        let config = fs::read_to_string(root.join("languages.toml"))
-            .context("failed to read helix languages.toml")?;
-
-        // find the start of the language arrays & skip parsing everything before them (primarily because
-        // `basic_toml` can't handle some of the new syntax used in this file, and `toml` pulls in a lot
-        // of dependencies)
-        let language_defs_start = memchr::memmem::find(config.as_bytes(), b"[[language]]")
-            .context("languages.toml is missing languages")?;
-
-        let config = &config[language_defs_start..];
-
-        let config: HelixLanguages =
-            basic_toml::from_str(config).context("failed to parse helix languages.toml")?;
-
-        println!("cargo::rustc-link-search=native={}", root.display());
-
+        println!("cargo::rustc-link-search=native={}", lib_dir.display());
         for grammar in &config.grammar {
-            if BLACKLISTED_MODULES.contains(&grammar.name.as_str()) {
-                continue;
-            }
-
             println!("cargo::rustc-link-lib=dylib=tree-sitter-{}", grammar.name);
         }
 
-        (config, root.join("queries"))
+        (config, lib_dir.join("queries"))
     } else {
         let sources = out_dir.join("sources");
         fs::create_dir_all(&sources)?;
@@ -99,33 +91,27 @@ fn main() -> anyhow::Result<()> {
         fetch_git_repository(GRAMMAR_REPOSITORY_URL, GRAMMAR_REPOSITORY_REF, &helix_root)
             .context(GRAMMAR_REPOSITORY_URL)?;
 
-        let config = fs::read_to_string(helix_root.join(GRAMMAR_REPOSITORY_CONFIG_PATH))
-            .context("failed to read helix languages.toml")?;
-
-        // find the start of the language arrays & skip parsing everything before them (primarily because
-        // `basic_toml` can't handle some of the new syntax used in this file, and `toml` pulls in a lot
-        // of dependencies)
-        let language_defs_start = memchr::memmem::find(config.as_bytes(), b"[[language]]")
-            .context("languages.toml is missing languages")?;
-
-        let config = &config[language_defs_start..];
-
-        let config: HelixLanguages =
-            basic_toml::from_str(config).context("failed to parse helix languages.toml")?;
+        let mut config = read_helix_languages(&helix_root.join(GRAMMAR_REPOSITORY_CONFIG_PATH))?;
+        config.grammar.retain(|grammar| {
+            !EXCLUDED.contains(&grammar.name.as_str())
+                && !EXCLUDED_FROM_STATIC_BUILD.contains(&grammar.name.as_str())
+        });
 
         fetch_and_build_grammar(config.grammar.clone(), &sources)?;
 
         (config, helix_root.join("runtime/queries"))
     };
 
+    // Some languages don't have a grammar, and some grammars are left out above
+    let grammar_names: Vec<&str> = config.grammar.iter().map(|v| v.name.as_str()).collect();
+    config.language.retain(|language| {
+        let grammar = language.grammar.as_deref().unwrap_or(&language.name);
+        grammar_names.contains(&grammar)
+    });
+
     let mut grammar_defs = Vec::new();
     for grammar in &config.grammar {
-        let name = &grammar.name;
-        if let Some(tokens) = build_language_module(name, query_path.as_path(), dylib)
-            .with_context(|| name.to_string())?
-        {
-            grammar_defs.push(tokens);
-        }
+        grammar_defs.push(build_language_module(&grammar.name, query_path.as_path()));
     }
     fs::write(
         out_dir.join("grammar.defs.rs"),
@@ -135,14 +121,14 @@ fn main() -> anyhow::Result<()> {
     )
     .context("failed to write grammar defs")?;
 
-    let registry = build_grammar_registry(config.grammar.iter().map(|v| v.name.clone()), dylib);
+    let registry = build_grammar_registry(config.grammar.iter().map(|v| v.name.clone()));
     fs::write(
         out_dir.join("grammar.registry.rs"),
         prettyplease::unparse(&syn::parse2(registry).context("failed to parse grammar registry")?),
     )
     .context("failed to write grammar registry")?;
 
-    let language = build_language_registry(config.language, dylib)?;
+    let language = build_language_registry(config.language)?;
     fs::write(
         out_dir.join("language.registry.rs"),
         prettyplease::unparse(&syn::parse2(language)?),
@@ -153,7 +139,6 @@ fn main() -> anyhow::Result<()> {
 
 fn build_language_registry(
     language_definition: Vec<LanguageDefinition>,
-    dylib: bool,
 ) -> anyhow::Result<proc_macro2::TokenStream> {
     let mut camel = Vec::new();
     let mut grammars = Vec::new();
@@ -166,12 +151,6 @@ fn build_language_registry(
     let mut regex_to_camel = Vec::new();
 
     for language in &language_definition {
-        if BLACKLISTED_MODULES.contains(&language.name.as_str())
-            || (!dylib && BLACKLISTED_FOR_STATIC_LINKING.contains(&language.name.as_str()))
-        {
-            continue;
-        }
-
         let camel_cased_name = format_ident!("{}", language.name.to_upper_camel_case());
         camel.push(camel_cased_name.clone());
 
@@ -281,33 +260,24 @@ fn build_language_registry(
     })
 }
 
-fn build_grammar_registry(
-    names: impl Iterator<Item = String>,
-    dylib: bool,
-) -> proc_macro2::TokenStream {
-    let (ids, plain, camel, snake) = names
-        .filter(|name| {
-            !BLACKLISTED_MODULES.contains(&name.as_str())
-                && (dylib || !BLACKLISTED_FOR_STATIC_LINKING.contains(&name.as_str()))
-        })
-        .enumerate()
-        .fold(
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
-            |(mut ids, mut plain_acc, mut camel_acc, mut snake_acc), (i, name)| {
-                camel_acc.push(format_ident!("{}", name.to_upper_camel_case()));
+fn build_grammar_registry(names: impl Iterator<Item = String>) -> proc_macro2::TokenStream {
+    let (ids, plain, camel, snake) = names.enumerate().fold(
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+        |(mut ids, mut plain_acc, mut camel_acc, mut snake_acc), (i, name)| {
+            camel_acc.push(format_ident!("{}", name.to_upper_camel_case()));
 
-                if name == "move" {
-                    snake_acc.push(format_ident!("r#{}", name.to_snake_case()));
-                } else {
-                    snake_acc.push(format_ident!("{}", name.to_snake_case()));
-                }
+            if name == "move" {
+                snake_acc.push(format_ident!("r#{}", name.to_snake_case()));
+            } else {
+                snake_acc.push(format_ident!("{}", name.to_snake_case()));
+            }
 
-                plain_acc.push(name);
+            plain_acc.push(name);
 
-                ids.push(i);
-                (ids, plain_acc, camel_acc, snake_acc)
-            },
-        );
+            ids.push(i);
+            (ids, plain_acc, camel_acc, snake_acc)
+        },
+    );
 
     quote! {
         #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -341,17 +311,7 @@ fn build_grammar_registry(
     }
 }
 
-fn build_language_module(
-    name: &str,
-    query_path: &Path,
-    dylib: bool,
-) -> anyhow::Result<Option<proc_macro2::TokenStream>> {
-    if BLACKLISTED_MODULES.contains(&name)
-        || (!dylib && BLACKLISTED_FOR_STATIC_LINKING.contains(&name))
-    {
-        return Ok(None);
-    }
-
+fn build_language_module(name: &str, query_path: &Path) -> proc_macro2::TokenStream {
     let highlights_query = read_local_query(query_path, name, "highlights.scm");
     let injections_query = read_local_query(query_path, name, "injections.scm");
     let locals_query = read_local_query(query_path, name, "locals.scm");
@@ -363,7 +323,7 @@ fn build_language_module(
         format_ident!("{}", name.to_snake_case())
     };
 
-    Ok(Some(quote! {
+    quote! {
         pub mod #name {
             unsafe extern "C" {
                 fn #ffi() -> *const ();
@@ -374,7 +334,7 @@ fn build_language_module(
             pub const INJECTIONS_QUERY: &str = #injections_query;
             pub const LOCALS_QUERY: &str = #locals_query;
         }
-    }))
+    }
 }
 
 // taken from https://github.com/helix-editor/helix/blob/2ce4c6d5fa3e50464b41a3d0190ad0e5ada2fc3c/helix-core/src/syntax.rs#L721
@@ -416,12 +376,6 @@ fn fetch_and_build_grammar(
     let pool = ThreadPool::new(std::thread::available_parallelism()?.get());
 
     for grammar in grammars {
-        if BLACKLISTED_MODULES.contains(&grammar.name.as_str())
-            || BLACKLISTED_FOR_STATIC_LINKING.contains(&grammar.name.as_str())
-        {
-            continue;
-        }
-
         let mut grammar_root = source_dir.join(&grammar.name);
 
         pool.execute(move || {
