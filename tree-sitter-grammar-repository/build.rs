@@ -140,6 +140,7 @@ fn main() -> anyhow::Result<()> {
 fn build_language_registry(
     language_definition: Vec<LanguageDefinition>,
 ) -> anyhow::Result<proc_macro2::TokenStream> {
+    let mut names = Vec::new();
     let mut camel = Vec::new();
     let mut grammars = Vec::new();
 
@@ -151,6 +152,7 @@ fn build_language_registry(
     let mut regex_to_camel = Vec::new();
 
     for language in &language_definition {
+        names.push(language.name.as_str());
         let camel_cased_name = format_ident!("{}", language.name.to_upper_camel_case());
         camel.push(camel_cased_name.clone());
 
@@ -190,6 +192,15 @@ fn build_language_registry(
             pub const VARIANTS: &[Self] = &[
                 #(Self::#camel),*
             ];
+
+            /// Returns the language with the given name in Helix's languages.toml (e.g. "perl"), or
+            /// `None` if this build doesn't have it.
+            pub fn from_name(name: &str) -> Option<Self> {
+                match name {
+                    #(#names => Some(Self::#camel),)*
+                    _ => None,
+                }
+            }
 
             pub const fn grammar(self) -> Grammar {
                 match self {

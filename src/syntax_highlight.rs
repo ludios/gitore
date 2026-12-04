@@ -139,11 +139,10 @@ fn is_prolog(content: &str) -> bool {
 fn language_for_file(path: &Path, content: &str) -> Option<Language> {
     // Helix's languages.toml gives `*.pl` to both Prolog and Perl
     if path.extension() == Some(OsStr::new("pl")) {
-        return Some(if is_prolog(content) {
-            Language::Prolog
-        } else {
-            Language::Perl
-        });
+        let name = if is_prolog(content) { "prolog" } else { "perl" };
+        if let Some(language) = Language::from_name(name) {
+            return Some(language);
+        }
     }
     Language::from_file_name(path)
 }
@@ -346,27 +345,24 @@ mod tests {
 
     #[test]
     fn pl_files_are_told_apart_by_content() {
-        let language = |content| language_for_file(Path::new("lib/foo.pl"), content);
+        let language = |path, content| language_for_file(Path::new(path), content);
+        let perl = Language::from_name("perl");
+        let prolog = Language::from_name("prolog");
+        assert!(perl.is_some() && prolog.is_some());
 
-        let prolog = ":- module(foo, [bar/1]).\n\nbar(X) :- baz(X).\n";
+        let prolog_source = ":- module(foo, [bar/1]).\n\nbar(X) :- baz(X).\n";
         let prolog_script = "#!/usr/bin/env swipl\n:- initialization(main, main).\n";
-        let perl = "use strict;\nmy $x = 1; # a smiley :-)\nprint \"$x\\n\";\n";
+        let perl_source = "use strict;\nmy $x = 1; # a smiley :-)\nprint \"$x\\n\";\n";
         let perl_script = "#!/usr/bin/perl\nprint $a ? 1 :-1;\n";
-        assert_eq!(language(prolog), Some(Language::Prolog));
-        assert_eq!(language(prolog_script), Some(Language::Prolog));
-        assert_eq!(language(perl), Some(Language::Perl));
-        assert_eq!(language(perl_script), Some(Language::Perl));
-        assert_eq!(language(""), Some(Language::Perl));
+        assert_eq!(language("lib/foo.pl", prolog_source), prolog);
+        assert_eq!(language("lib/foo.pl", prolog_script), prolog);
+        assert_eq!(language("lib/foo.pl", perl_source), perl);
+        assert_eq!(language("lib/foo.pl", perl_script), perl);
+        assert_eq!(language("lib/foo.pl", ""), perl);
 
         // Other files of either language aren't sniffed
-        assert_eq!(
-            language_for_file(Path::new("Foo.pm"), prolog),
-            Some(Language::Perl)
-        );
-        assert_eq!(
-            language_for_file(Path::new("foo.prolog"), perl),
-            Some(Language::Prolog)
-        );
+        assert_eq!(language("Foo.pm", prolog_source), perl);
+        assert_eq!(language("foo.prolog", perl_source), prolog);
     }
 
     #[test]
