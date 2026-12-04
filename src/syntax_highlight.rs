@@ -113,23 +113,55 @@ static HIGHLIGHTER_CONFIGS: LazyLock<Vec<HighlightConfiguration>> = LazyLock::ne
         .collect()
 });
 
-/// Guesses whether a `*.pl` file is Prolog rather than Perl, as GitHub's Linguist does: a Prolog
-/// clause or directive has a `:-` (`head :- body.`, `:- module(m, []).`), which Perl seldom has
-/// outside a `#` comment. A `#!` line that names perl decides for Perl.
-///
-/// `content`: the file's content
-fn is_prolog(content: &str) -> bool {
-    let mut lines = content.lines().peekable();
-    if lines
-        .peek()
-        .is_some_and(|line| line.starts_with("#!") && line.contains("perl"))
-    {
-        return false;
+/// Returns the program that a `#!` line runs, e.g. `perl` for `#!/usr/bin/env -S perl -w`, or
+/// `None` if `line` isn't a `#!` line.
+fn shebang_interpreter(line: &str) -> Option<&str> {
+    let mut words = line.strip_prefix("#!")?.split_whitespace();
+    let program = words.next()?.rsplit('/').next()?;
+    if program == "env" {
+        // Skip env's options, e.g. `-S`
+        return words.find(|word| !word.starts_with('-'));
     }
-    lines.any(|line| {
-        let code = line.split_once('#').map_or(line, |(code, _comment)| code);
-        code.contains(":-")
+    Some(program)
+}
+
+/// Returns whether a line of a `*.pl` file has the `:-` of a Prolog directive or rule, before any
+/// `#` (a Perl comment).
+///
+/// A directive's `:-` starts the line (`:- module(m, []).`), and a rule's `:-` follows its head
+/// (`head(X) :- body(X).`, `main :- run.`). Perl has `:-` in places like `(?:-1)`, `$a ? 1 :-1`,
+/// `${X:-y}` and `:-)`, which this doesn't take for Prolog.
+fn has_prolog_neck(line: &str) -> bool {
+    let code = line.split_once('#').map_or(line, |(code, _comment)| code);
+    code.match_indices(":-").any(|(i, _)| {
+        let before = code[..i].trim_end().chars().next_back();
+        let after = code[i + 2..].chars().next();
+        match before {
+            None => after.is_none_or(|c| c.is_whitespace() || c.is_alphabetic()),
+            Some(')') => true,
+            Some(c) => (c.is_alphanumeric() || c == '_') && after.is_none_or(char::is_whitespace),
+        }
     })
+}
+
+/// Guesses whether a `*.pl` file is Prolog rather than Perl.
+///
+/// A `#!` line that runs perl decides for Perl, and one that runs swipl or another Prolog decides
+/// for Prolog. Otherwise, the file is Prolog if a line has a Prolog directive or rule (see
+/// `has_prolog_neck`), and Perl if not, even if the file is Prolog with only facts
+/// (`parent(tom, bob).`).
+///
+/// `content`: the file's text
+fn is_prolog(content: &str) -> bool {
+    if let Some(interpreter) = content.lines().next().and_then(shebang_interpreter) {
+        if interpreter.starts_with("perl") {
+            return false;
+        }
+        if interpreter == "swipl" || interpreter.contains("prolog") {
+            return true;
+        }
+    }
+    content.lines().any(has_prolog_neck)
 }
 
 /// Picks the language of a file.
@@ -351,12 +383,16 @@ mod tests {
         assert!(perl.is_some() && prolog.is_some());
 
         let prolog_source = ":- module(foo, [bar/1]).\n\nbar(X) :- baz(X).\n";
-        let prolog_script = "#!/usr/bin/env swipl\n:- initialization(main, main).\n";
-        let perl_source = "use strict;\nmy $x = 1; # a smiley :-)\nprint \"$x\\n\";\n";
-        let perl_script = "#!/usr/bin/perl\nprint $a ? 1 :-1;\n";
+        let compact_prolog = ":-use_module(library(lists)).\nbar(X):-baz(X).\n";
+        let prolog_facts_script = "#!/usr/bin/env swipl\nparent(tom, bob).\n";
+        let perl_source = "use strict;\nmy $face = ':-)'; # :- in a comment\n";
+        let perl_regex = "return 1 if $v =~ /^(?:-?\\d+)$/;\nprint \"$i:0:-1:0\";\n";
+        let perl_script = "#!/usr/bin/env -S perl -w\nfoo(X) :- bar(X);\n";
         assert_eq!(language("lib/foo.pl", prolog_source), prolog);
-        assert_eq!(language("lib/foo.pl", prolog_script), prolog);
+        assert_eq!(language("lib/foo.pl", compact_prolog), prolog);
+        assert_eq!(language("lib/foo.pl", prolog_facts_script), prolog);
         assert_eq!(language("lib/foo.pl", perl_source), perl);
+        assert_eq!(language("lib/foo.pl", perl_regex), perl);
         assert_eq!(language("lib/foo.pl", perl_script), perl);
         assert_eq!(language("lib/foo.pl", ""), perl);
 
