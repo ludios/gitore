@@ -35,12 +35,16 @@ use std::{
 use tar::Builder;
 use time::{OffsetDateTime, UtcOffset};
 use tracing::{error, instrument, warn};
+use tree_sitter_highlight::HighlightConfiguration;
 use yoke::{Yoke, Yokeable};
 
 
 use crate::{
     methods::filters::DisplayHexBuffer,
-    syntax_highlight::{ComrakHighlightAdapter, FileIdentifier, format_file, format_file_inner},
+    syntax_highlight::{
+        ComrakHighlightAdapter, FileIdentifier, fetch_highlighter_config, format_file,
+        format_file_inner,
+    },
 };
 
 /// Escape essential html
@@ -1028,6 +1032,12 @@ trait DiffFormatter {
         right_content: &[u8],
     );
 
+    /// Prepares to write the hunks of a text file, before the first one.
+    ///
+    /// `old_source`, `new_source`: the whole file before and after the change (empty for a side
+    /// that doesn't exist)
+    fn begin_hunks(&mut self, old_source: &str, new_source: &str);
+
     /// Writes one line of a hunk to `output`.
     ///
     /// `kind`: whether the line is context, or was added or removed.
@@ -1172,6 +1182,7 @@ impl<F: DiffFormatter> DiffBuilder<'_, F> {
                 let (old_data, new_data) = text_change.patch_data();
                 let old_source = simdutf8::basic::from_utf8(old_data)?;
                 let new_source = simdutf8::basic::from_utf8(new_data)?;
+                self.formatter.begin_hunks(old_source, new_source);
                 let input = InternedInput::new(old_source, new_source);
                 let blob_diff = diff_with_slider_heuristics(algorithm, &input);
                 let hunk_writer = HunkWriter {
@@ -1227,23 +1238,28 @@ impl DiffFormatter for PlainDiffFormatter {
         writeln!(output, "Binary files {left} and {right} differ").unwrap();
     }
 
+    fn begin_hunks(&mut self, _old_source: &str, _new_source: &str) {}
+
     fn line(&self, output: &mut String, kind: DiffLineKind, data: &str) {
         write!(output, "{}{data}", kind.to_prefix()).unwrap();
     }
 }
 
 struct SyntaxHighlightedDiffFormatter<'a> {
+    /// The file's path in the repository's tree
     path: &'a Path,
+    /// The highlighter for the file's lines, which `begin_hunks` picks from the whole file
+    config: Option<&'static HighlightConfiguration>,
 }
 
 impl<'a> SyntaxHighlightedDiffFormatter<'a> {
     fn new(path: &'a Path) -> Self {
-        Self { path }
+        Self { path, config: None }
     }
 
     fn write(&self, output: &mut String, class: &str, data: &str) {
         write!(output, r#"<span class="diff-{class}">"#).unwrap();
-        if let Err(error) = format_file_inner(output, data, FileIdentifier::Path(self.path), false) {
+        if let Err(error) = format_file_inner(output, data, self.config, false) {
             tracing::warn!(?error, "Syntax highlighting failed for diff line, falling back to plain text");
             v_htmlescape::escape_string(data, output);
         }
@@ -1271,6 +1287,15 @@ impl DiffFormatter for SyntaxHighlightedDiffFormatter<'_> {
         write!(output, "Binary files {left} and {right} differ").unwrap();
     }
 
+    fn begin_hunks(&mut self, old_source: &str, new_source: &str) {
+        let source = if new_source.is_empty() {
+            old_source
+        } else {
+            new_source
+        };
+        self.config = fetch_highlighter_config(self.path, source);
+    }
+
     fn line(&self, output: &mut String, kind: DiffLineKind, data: &str) {
         let class = match kind {
             DiffLineKind::Add => "add-line",
@@ -1284,6 +1309,7 @@ impl DiffFormatter for SyntaxHighlightedDiffFormatter<'_> {
 #[cfg(test)]
 mod tests {
     use super::{fetch_diff_and_stats, lightweight_tag_object_data, linkify};
+    use crate::syntax_highlight::{fetch_highlighter_config, format_file_inner};
     use gix::{
         bstr::{BStr, ByteSlice},
         object::Kind,
@@ -1416,5 +1442,31 @@ mod tests {
         assert!(!diff_output.contains("<i>"), "{diff_output}");
         assert!(diff_output.contains("diff --git a&#x2f;&lt;i&gt;text"));
         assert!(diff_output.contains("&#x2f;dev&#x2f;null and b&#x2f;&lt;i&gt;binary differ"));
+    }
+
+    #[test]
+    fn highlighted_diff_picks_the_language_from_the_whole_file() {
+        let repo_dir = TempRepo::new();
+        let source = ":- module(family, []).\nparent(tom, bob).\n";
+        fs::write(repo_dir.path.join("family.pl"), source).unwrap();
+        git(&repo_dir.path, &["add", "."]);
+        git(&repo_dir.path, &["commit", "-m", "add"]);
+
+        let repo = gix::open(&repo_dir.path).unwrap();
+        let commit = repo.head().unwrap().peel_to_commit().unwrap();
+        let (diff_output, _) = fetch_diff_and_stats(&repo, &commit, true).unwrap();
+
+        // By itself, the fact would be taken for Perl
+        let path = Path::new("family.pl");
+        let fact = "parent(tom, bob).\n";
+        let highlight = |config| {
+            let mut out = String::new();
+            format_file_inner(&mut out, fact, config, false).unwrap();
+            out
+        };
+        let as_prolog = highlight(fetch_highlighter_config(path, source));
+        let as_perl = highlight(fetch_highlighter_config(path, fact));
+        assert_ne!(as_prolog, as_perl);
+        assert!(diff_output.contains(&as_prolog), "{diff_output}");
     }
 }

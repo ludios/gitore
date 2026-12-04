@@ -227,22 +227,25 @@ fn render_line_suffix(tag: bool, line_number: usize) -> String {
 }
 
 pub fn format_file(content: &str, identifier: FileIdentifier<'_>) -> anyhow::Result<String> {
-    let mut out = String::new();
-    format_file_inner(&mut out, content, identifier, true)?;
-    Ok(out)
-}
-
-pub fn format_file_inner(
-    out: &mut String,
-    content: &str,
-    identifier: FileIdentifier<'_>,
-    code_tag: bool,
-) -> anyhow::Result<()> {
     let config = match identifier {
         FileIdentifier::Path(v) => fetch_highlighter_config(v, content),
         FileIdentifier::Token(v) => fetch_highlighter_config_by_token(v),
     };
+    let mut out = String::new();
+    format_file_inner(&mut out, content, config, true)?;
+    Ok(out)
+}
 
+/// Appends `content` to `out` as HTML.
+///
+/// `config`: the highlighter to use, or `None` to escape `content` as plain text
+/// `code_tag`: whether to put each line in a `<code>` after a link to its line number
+pub fn format_file_inner(
+    out: &mut String,
+    content: &str,
+    config: Option<&HighlightConfiguration>,
+    code_tag: bool,
+) -> anyhow::Result<()> {
     let Some(config) = config else {
         for (i, line) in content.lines().enumerate() {
             out.push_str(&render_line_prefix(code_tag, i + 1));
