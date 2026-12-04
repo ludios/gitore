@@ -2,6 +2,7 @@ use std::{
     borrow::Cow,
     cell::RefCell,
     collections::BTreeMap,
+    ffi::OsStr,
     fmt::{self, Write as FmtWrite},
     path::Path,
     sync::LazyLock,
@@ -112,8 +113,50 @@ static HIGHLIGHTER_CONFIGS: LazyLock<Vec<HighlightConfiguration>> = LazyLock::ne
         .collect()
 });
 
-pub fn fetch_highlighter_config(file: &Path) -> Option<&'static HighlightConfiguration> {
-    Language::from_file_name(file)
+/// Guesses whether a `*.pl` file is Prolog rather than Perl, as GitHub's Linguist does: a Prolog
+/// clause or directive has a `:-` (`head :- body.`, `:- module(m, []).`), which Perl seldom has
+/// outside a `#` comment. A `#!` line that names perl decides for Perl.
+///
+/// `content`: the file's content
+fn is_prolog(content: &str) -> bool {
+    let mut lines = content.lines().peekable();
+    if lines
+        .peek()
+        .is_some_and(|line| line.starts_with("#!") && line.contains("perl"))
+    {
+        return false;
+    }
+    lines.any(|line| {
+        let code = line.split_once('#').map_or(line, |(code, _comment)| code);
+        code.contains(":-")
+    })
+}
+
+/// Picks the language of a file.
+///
+/// `path`: the file's path in the repository's tree
+/// `content`: the file's content
+fn language_for_file(path: &Path, content: &str) -> Option<Language> {
+    // Helix's languages.toml gives `*.pl` to both Prolog and Perl
+    if path.extension() == Some(OsStr::new("pl")) {
+        return Some(if is_prolog(content) {
+            Language::Prolog
+        } else {
+            Language::Perl
+        });
+    }
+    Language::from_file_name(path)
+}
+
+/// Picks the highlighter for a file, or returns `None` if gitore doesn't know its language.
+///
+/// `path`: the file's path in the repository's tree
+/// `content`: the file's content
+pub fn fetch_highlighter_config(
+    path: &Path,
+    content: &str,
+) -> Option<&'static HighlightConfiguration> {
+    language_for_file(path, content)
         .map(Language::grammar)
         .map(Grammar::idx)
         .map(|idx| &HIGHLIGHTER_CONFIGS[idx])
@@ -196,7 +239,7 @@ pub fn format_file_inner(
     code_tag: bool,
 ) -> anyhow::Result<()> {
     let config = match identifier {
-        FileIdentifier::Path(v) => fetch_highlighter_config(v),
+        FileIdentifier::Path(v) => fetch_highlighter_config(v, content),
         FileIdentifier::Token(v) => fetch_highlighter_config_by_token(v),
     };
 
@@ -294,7 +337,34 @@ pub fn format_file_inner(
 mod tests {
     use std::path::Path;
 
-    use super::{FileIdentifier, format_file};
+    use tree_sitter_grammar_repository::Language;
+
+    use super::{FileIdentifier, format_file, language_for_file};
+
+    #[test]
+    fn pl_files_are_told_apart_by_content() {
+        let language = |content| language_for_file(Path::new("lib/foo.pl"), content);
+
+        let prolog = ":- module(foo, [bar/1]).\n\nbar(X) :- baz(X).\n";
+        let prolog_script = "#!/usr/bin/env swipl\n:- initialization(main, main).\n";
+        let perl = "use strict;\nmy $x = 1; # a smiley :-)\nprint \"$x\\n\";\n";
+        let perl_script = "#!/usr/bin/perl\nprint $a ? 1 :-1;\n";
+        assert_eq!(language(prolog), Some(Language::Prolog));
+        assert_eq!(language(prolog_script), Some(Language::Prolog));
+        assert_eq!(language(perl), Some(Language::Perl));
+        assert_eq!(language(perl_script), Some(Language::Perl));
+        assert_eq!(language(""), Some(Language::Perl));
+
+        // Other files of either language aren't sniffed
+        assert_eq!(
+            language_for_file(Path::new("Foo.pm"), prolog),
+            Some(Language::Perl)
+        );
+        assert_eq!(
+            language_for_file(Path::new("foo.prolog"), perl),
+            Some(Language::Prolog)
+        );
+    }
 
     #[test]
     fn line_numbers_start_at_one_without_highlighter() {

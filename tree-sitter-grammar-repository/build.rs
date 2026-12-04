@@ -23,14 +23,12 @@ static BLACKLISTED_MODULES: &[&str] = &[
     "cabal",
     "idris",
     "llvm-mir-yaml",
-    "prolog",
     "mint",
     "hare",
     "wren",
     "bovex",
     "qmv",
     // broken upstream (at least on my system with rust 1.93)
-    "perl",
     "solidity",
     // requires conflicting highlighter
     "gjs",
