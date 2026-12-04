@@ -10,22 +10,19 @@
 //!
 //! ```text
 //! - TREE_SITTER_GRAMMAR_LIB_DIR
-//!   - sources/
+//!   - languages.toml (Helix's)
+//!   - queries/ (Helix's runtime/queries)
 //!     - html/
-//!       - queries/
-//!         - highlights.scm
-//!         - injections.scm
-//!       - package.json
+//!       - highlights.scm
+//!       - injections.scm
 //!     - javascript/
-//!       - queries/
-//!         - highlights.scm
-//!         - injections.scm
-//!       - package.json
-//!   - libhtml-parser.so
-//!   - libhtml-scanner.so
-//!   - libjavascsript-scanner.so
+//!       - ...
+//!   - libtree-sitter-html.so (with both the parser and the scanner)
+//!   - libtree-sitter-javascript.so
 //!   - ...
 //! ```
+//!
+//! with a library for each grammar that Helix builds by default.
 //!
 //! Usage:
 //!

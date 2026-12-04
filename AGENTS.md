@@ -148,7 +148,7 @@ gitore is a gitweb/cgit-like web interface for a directory of bare git repositor
 - `src/git.rs`: what is read from the repositories on demand (trees, files, diffs, READMEs), with a small in-memory cache.
 - `src/methods/`: the request handlers; `src/methods/repo/` has one per repository page, and `smart_git.rs` serves `git clone` over HTTP.
 - `src/syntax_highlight.rs`, `themes/`: tree-sitter highlighting, with Helix's themes.
-- `tree-sitter-grammar-repository/`: a workspace crate whose `build.rs` fetches Helix at a pinned commit, then fetches and compiles each grammar that Helix's `languages.toml` lists (except those in its blacklists), so the first build needs network access and takes a while.
+- `tree-sitter-grammar-repository/`: a workspace crate whose `build.rs` fetches Helix at a pinned commit, then fetches and compiles each grammar that Helix builds by default (except those that `build.rs` excludes), so the first build needs network access and takes a while. With `TREE_SITTER_GRAMMAR_LIB_DIR` set, it instead links the prebuilt grammars in that directory (see the crate's docs).
 - `templates/`: the Askama templates, compiled into the binary.
 - `statics/sass/`: the stylesheet, compiled to CSS by `build.rs` and embedded in the binary.
 
