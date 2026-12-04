@@ -413,7 +413,7 @@ fn fetch_and_build_grammar(
                     subpath,
                 } => {
                     fetch_git_repository(&remote, &revision, &grammar_root)
-                        .context(GRAMMAR_REPOSITORY_URL)
+                        .with_context(|| format!("{remote} at {revision}"))
                         .expect("failed to fetch git repository");
 
                     if let Some(subpath) = subpath {
@@ -459,6 +459,10 @@ fn fetch_and_build_grammar(
     }
 
     pool.join();
+    // A job that fails panics, which ends its thread but not the build script
+    if pool.panic_count() > 0 {
+        bail!("failed to fetch or compile {} grammars", pool.panic_count());
+    }
 
     Ok(())
 }
