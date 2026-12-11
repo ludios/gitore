@@ -47,7 +47,10 @@ impl Display for UriQuery {
         }
 
         if let Some(branch) = self.branch.as_deref() {
-            write!(f, "{prefix}h={}", filters::query_value(branch))?;
+            // Encoded as the templates' `urlencode` encodes, so that `&`, `#` and `+` in the
+            // branch's name don't end or change the value.
+            let Ok(branch) = askama::filters::urlencode(branch);
+            write!(f, "{prefix}h={branch}")?;
         }
 
         Ok(())
@@ -209,4 +212,29 @@ pub async fn handle(
         query,
     };
     Ok(into_response(view).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{extract::Query, http::Uri};
+
+    use super::UriQuery;
+
+    #[test]
+    fn query_keeps_a_branch_name_with_reserved_characters() {
+        let branch = "v1.0+build1&x=y#z%20/é";
+        let query = UriQuery {
+            id: Some("abc".to_string()),
+            raw: false,
+            branch: Some(branch.into()),
+            sidebar: false,
+        };
+        let uri: Uri = format!("/repo.git/tree{}", query.with("raw=true"))
+            .parse()
+            .unwrap();
+        let Query(parsed) = Query::<UriQuery>::try_from_uri(&uri).unwrap();
+        assert_eq!(parsed.branch.as_deref(), Some(branch));
+        assert_eq!(parsed.id.as_deref(), Some("abc"));
+        assert!(parsed.raw);
+    }
 }

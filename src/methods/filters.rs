@@ -8,7 +8,6 @@ use std::{
 };
 
 use arc_swap::ArcSwap;
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use rkyv::{
     rend::{i32_le, i64_le},
     tuple::ArchivedTuple2,
@@ -24,21 +23,6 @@ pub fn format_time(s: impl Into<Timestamp>, _: &dyn askama::Values) -> askama::R
         .format(&Rfc3339)
         .map_err(Box::from)
         .map_err(askama::Error::Custom)
-}
-
-/// The bytes that a link percent-encodes in a query's value: the same bytes as askama's
-/// `urlencode` filter, so that a value is spelled the same in every link.
-const QUERY_VALUE: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'.')
-    .remove(b'_')
-    .remove(b'~')
-    .remove(b'/');
-
-/// Returns `value` (for example a branch's name) percent-encoded for a query string, so that
-/// `&`, `#` and `+` in it don't end or change the value.
-pub fn query_value(value: &str) -> impl Display + '_ {
-    utf8_percent_encode(value, QUERY_VALUE)
 }
 
 #[askama::filter_fn]
