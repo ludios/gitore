@@ -166,7 +166,10 @@ fn find_last_committed_time(repo: &gix::Repository) -> Result<OffsetDateTime, an
     let mut timestamp = OffsetDateTime::UNIX_EPOCH;
 
     for reference in repo.references()?.all()? {
-        let Ok(commit) = reference.unwrap().peel_to_commit() else {
+        let Ok(mut reference) = reference else {
+            continue;
+        };
+        let Ok(commit) = reference.peel_to_commit() else {
             continue;
         };
 
@@ -726,6 +729,8 @@ mod tests {
         assert!(output.status.success());
         let commit = String::from_utf8(output.stdout).unwrap();
         git(&["update-ref", "refs/heads/main", commit.trim()]);
+        // A reference that can't be read costs only itself.
+        fs::write(repo.join("refs/heads/broken"), "not a reference\n").unwrap();
 
         let db_path = dir.join("db");
         let db = open_db(&db_path).unwrap();
