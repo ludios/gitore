@@ -44,7 +44,7 @@ use yoke::{Yoke, Yokeable};
 
 
 use crate::{
-    methods::filters::DisplayHexBuffer,
+    methods::{filters::DisplayHexBuffer, repo::DEFAULT_BRANCHES},
     syntax_highlight::{
         ComrakHighlightAdapter, FileIdentifier, fetch_highlighter_config, format_file,
         format_file_inner,
@@ -320,27 +320,42 @@ pub struct OpenRepository {
 }
 
 impl OpenRepository {
-    /// Returns the tree with the id `tree_id`. Without a `tree_id`, returns the tree of the
-    /// reference that this repository was opened with, or the tree of HEAD if it was opened
-    /// without a reference.
+    /// Returns the tree in `repo` (this repository) that has the id `tree_id`. Without a
+    /// `tree_id`, returns the tree of the reference that this repository was opened with, or the
+    /// tree of the default branch if it was opened without a reference.
+    ///
+    /// These pick the same reference as the log page does: a branch comes before a tag of the
+    /// same name, and the default branch is the first that exists of HEAD and `DEFAULT_BRANCHES`.
     fn root_tree<'repo>(
         &self,
         repo: &'repo gix::Repository,
         tree_id: Option<ObjectId>,
     ) -> Result<gix::Tree<'repo>> {
         if let Some(tree_id) = tree_id {
-            repo.find_tree(tree_id)
-                .context("Couldn't find tree with given id")
-        } else if let Some(branch) = &self.branch {
-            repo.find_reference(branch.as_ref())?
-                .peel_to_tree()
-                .context("Couldn't find tree for reference")
-        } else {
-            repo.find_reference("HEAD")
-                .context("Failed to find HEAD")?
-                .peel_to_tree()
-                .context("Couldn't find HEAD for reference")
+            return repo
+                .find_tree(tree_id)
+                .context("Couldn't find tree with given id");
         }
+
+        if let Some(branch) = &self.branch {
+            let mut reference = match repo.try_find_reference(&format!("refs/heads/{branch}"))? {
+                Some(reference) => reference,
+                None => repo.find_reference(branch.as_ref())?,
+            };
+            return reference
+                .peel_to_tree()
+                .context("Couldn't find tree for reference");
+        }
+
+        // The HEAD of a bare repository can name a branch that doesn't exist.
+        for name in ["HEAD"].into_iter().chain(DEFAULT_BRANCHES) {
+            if let Some(mut reference) = repo.try_find_reference(name)? {
+                if let Ok(tree) = reference.peel_to_tree() {
+                    return Ok(tree);
+                }
+            }
+        }
+        anyhow::bail!("Couldn't find the tree of a default branch")
     }
 
     /// Follows `path` down from a root directory, and lists each directory on the way.
@@ -1494,8 +1509,8 @@ impl DiffFormatter for SyntaxHighlightedDiffFormatter<'_> {
 #[cfg(test)]
 mod tests {
     use super::{
-        TreeEntry, TreeEntryKind, fetch_diff_and_stats, lightweight_tag_object_data, linkify,
-        tree_path,
+        Git, OpenRepository, TreeEntry, TreeEntryKind, fetch_diff_and_stats,
+        lightweight_tag_object_data, linkify, tree_path,
     };
     use crate::syntax_highlight::{fetch_highlighter_config, format_file_inner};
     use gix::{
@@ -1507,6 +1522,7 @@ mod tests {
         fs,
         path::{Path, PathBuf},
         process::Command,
+        sync::Arc,
     };
     use uuid::Uuid;
 
@@ -1563,6 +1579,46 @@ mod tests {
                 TreeEntryKind::Submodule(_) => format!("{}@", entry.name),
             })
             .collect()
+    }
+
+    /// Returns the names of the root directory's entries of `repo_dir`, as a page for the
+    /// reference `branch` lists them.
+    fn root_names(repo_dir: &TempRepo, branch: Option<&str>) -> Vec<String> {
+        let open = OpenRepository {
+            git: Arc::new(Git::new()),
+            cache_key: repo_dir.path.clone(),
+            repo: gix::open(&repo_dir.path).unwrap().into_sync(),
+            branch: branch.map(Arc::from),
+        };
+        let repo = open.repo.to_thread_local();
+        let root = open.root_tree(&repo, None).unwrap();
+        names(&tree_path(root, Path::new("")).unwrap().levels[0])
+    }
+
+    #[test]
+    fn root_tree_prefers_a_branch_to_a_tag_of_the_same_name() {
+        let repo_dir = TempRepo::new();
+        git(&repo_dir.path, &["tag", "same"]);
+        git(&repo_dir.path, &["tag", "only-a-tag"]);
+        git(&repo_dir.path, &["checkout", "-q", "-b", "same"]);
+        fs::write(repo_dir.path.join("on-branch.txt"), "x\n").unwrap();
+        git(&repo_dir.path, &["add", "."]);
+        git(&repo_dir.path, &["commit", "-m", "branch"]);
+
+        assert_eq!(
+            root_names(&repo_dir, Some("same")),
+            ["README.md", "on-branch.txt"]
+        );
+        assert_eq!(root_names(&repo_dir, Some("only-a-tag")), ["README.md"]);
+    }
+
+    #[test]
+    fn root_tree_falls_back_when_head_names_a_missing_branch() {
+        let repo_dir = TempRepo::new();
+        git(&repo_dir.path, &["branch", "-m", "main"]);
+        git(&repo_dir.path, &["symbolic-ref", "HEAD", "refs/heads/missing"]);
+
+        assert_eq!(root_names(&repo_dir, None), ["README.md"]);
     }
 
     #[test]
