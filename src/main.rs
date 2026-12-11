@@ -563,20 +563,6 @@ pub fn into_response<T: Template>(template: T) -> impl IntoResponse {
     TemplateResponse { template }
 }
 
-pub enum ResponseEither<A, B> {
-    Left(A),
-    Right(B),
-}
-
-impl<A: IntoResponse, B: IntoResponse> IntoResponse for ResponseEither<A, B> {
-    fn into_response(self) -> Response {
-        match self {
-            Self::Left(a) => a.into_response(),
-            Self::Right(b) => b.into_response(),
-        }
-    }
-}
-
 #[cfg(test)]
 mod test {
     use rocksdb::Options;

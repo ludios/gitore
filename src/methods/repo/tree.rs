@@ -1,5 +1,10 @@
 use askama::Template;
-use axum::{Extension, extract::Query, response::IntoResponse};
+use axum::{
+    Extension,
+    extract::Query,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
 use itertools::Itertools;
 use serde::Deserialize;
 use std::path::PathBuf;
@@ -10,7 +15,7 @@ use std::{
 };
 
 use crate::{
-    Git, ResponseEither,
+    Git,
     git::{FileWithContent, TreeEntry, TreeEntryKind},
     into_response,
     methods::{
@@ -166,41 +171,42 @@ pub async fn handle(
     Extension(ChildPath(child_path)): Extension<ChildPath>,
     Extension(git): Extension<Arc<Git>>,
     Query(query): Query<UriQuery>,
-) -> Result<impl IntoResponse> {
+) -> Result<Response> {
     let open_repo = git.repo(repository_path, query.branch.clone()).await?;
-    let tree_path = open_repo
+    let Some(tree_path) = open_repo
         .clone()
         .tree_path(child_path.clone(), query.id.as_deref())
-        .await?;
+        .await?
+    else {
+        return Ok((StatusCode::NOT_FOUND, "Path not found").into_response());
+    };
     let repo_path = child_path.clone().unwrap_or_default();
 
     if !tree_path.is_file {
-        return Ok(ResponseEither::Left(ResponseEither::Left(into_response(
-            TreeView {
-                repo,
-                levels: tree_path.levels,
-                branch: query.branch.clone(),
-                query,
-                repo_path,
-            },
-        ))));
+        let view = TreeView {
+            repo,
+            levels: tree_path.levels,
+            branch: query.branch.clone(),
+            query,
+            repo_path,
+        };
+        return Ok(into_response(view).into_response());
     }
 
     let file = open_repo
         .path(child_path, query.id.as_deref(), !query.raw)
         .await?;
     if query.raw {
-        return Ok(ResponseEither::Right(file.content));
+        return Ok(file.content.into_response());
     }
 
-    Ok(ResponseEither::Left(ResponseEither::Right(into_response(
-        FileView {
-            repo,
-            file,
-            branch: query.branch.clone(),
-            repo_path,
-            levels: tree_path.levels,
-            query,
-        },
-    ))))
+    let view = FileView {
+        repo,
+        file,
+        branch: query.branch.clone(),
+        repo_path,
+        levels: tree_path.levels,
+        query,
+    };
+    Ok(into_response(view).into_response())
 }

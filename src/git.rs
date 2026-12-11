@@ -275,9 +275,9 @@ fn tree_entries(
 
 /// Follows `path` down from the directory `root`, and lists each directory on the way.
 ///
-/// `path` is relative to `root`, and the empty path is `root` itself. Fails if `path` doesn't
-/// lead to a file or to a directory.
-fn tree_path(root: gix::Tree<'_>, path: &Path) -> Result<TreePath> {
+/// `path` is relative to `root`, and the empty path is `root` itself. Returns `None` if `path`
+/// doesn't lead to a file or to a directory in this repository (a submodule's directory isn't).
+fn tree_path(root: gix::Tree<'_>, path: &Path) -> Result<Option<TreePath>> {
     let repo = root.repo();
 
     let mut modules = None;
@@ -296,14 +296,16 @@ fn tree_path(root: gix::Tree<'_>, path: &Path) -> Result<TreePath> {
 
     for component in path.components() {
         let Component::Normal(name) = component else {
-            anyhow::bail!("Path doesn't exist in tree");
+            return Ok(None);
         };
-        anyhow::ensure!(!is_file, "Path doesn't exist in tree");
+        if is_file {
+            return Ok(None);
+        }
 
         let name = name.as_encoded_bytes();
-        let entry = tree
-            .find_entry(name)
-            .context("Path doesn't exist in tree")?;
+        let Some(entry) = tree.find_entry(name) else {
+            return Ok(None);
+        };
         let kind = entry.mode().kind();
         let oid = entry.object_id();
 
@@ -315,11 +317,11 @@ fn tree_path(root: gix::Tree<'_>, path: &Path) -> Result<TreePath> {
                 levels.push(tree_entries(&tree, directory.as_ref(), modules.as_ref())?);
             }
             EntryKind::Blob | EntryKind::BlobExecutable | EntryKind::Link => is_file = true,
-            EntryKind::Commit => anyhow::bail!("Path is a submodule"),
+            EntryKind::Commit => return Ok(None),
         }
     }
 
-    Ok(TreePath { levels, is_file })
+    Ok(Some(TreePath { levels, is_file }))
 }
 
 pub struct OpenRepository {
@@ -372,12 +374,12 @@ impl OpenRepository {
     ///
     /// The root directory is the tree with the hex id `tree_id`, or the one that `root_tree`
     /// returns without an id. `path` is relative to the root directory, and `None` is the root
-    /// directory itself.
+    /// directory itself. Returns `None` if `path` doesn't lead to a file or to a directory.
     pub async fn tree_path(
         self: Arc<Self>,
         path: Option<PathBuf>,
         tree_id: Option<&str>,
-    ) -> Result<TreePath> {
+    ) -> Result<Option<TreePath>> {
         let tree_id = tree_id
             .map(ObjectId::from_str)
             .transpose()
@@ -1519,7 +1521,7 @@ impl DiffFormatter for SyntaxHighlightedDiffFormatter<'_> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Git, OpenRepository, TreeEntry, TreeEntryKind, fetch_diff_and_stats,
+        Git, OpenRepository, TreeEntry, TreeEntryKind, TreePath, fetch_diff_and_stats,
         lightweight_tag_object_data, linkify, tree_path,
     };
     use crate::syntax_highlight::{fetch_highlighter_config, format_file_inner};
@@ -1579,6 +1581,11 @@ mod tests {
         repo.head_commit().unwrap().tree().unwrap()
     }
 
+    /// Returns what `tree_path` finds at `path` in HEAD's tree.
+    fn head_path(repo: &gix::Repository, path: &str) -> Option<TreePath> {
+        tree_path(head_tree(repo), Path::new(path)).unwrap()
+    }
+
     /// Returns each entry's name with `/` after a directory and `@` after a submodule.
     fn names(entries: &[TreeEntry]) -> Vec<String> {
         entries
@@ -1602,7 +1609,7 @@ mod tests {
         };
         let repo = open.repo.to_thread_local();
         let root = open.root_tree(&repo, None).unwrap();
-        names(&tree_path(root, Path::new("")).unwrap().levels[0])
+        names(&tree_path(root, Path::new("")).unwrap().unwrap().levels[0])
     }
 
     #[test]
@@ -1643,20 +1650,20 @@ mod tests {
         git(&repo_dir.path, &["commit", "-m", "directories"]);
         let repo = gix::open(&repo_dir.path).unwrap();
 
-        let root = tree_path(head_tree(&repo), Path::new("")).unwrap();
+        let root = head_path(&repo, "").unwrap();
         assert!(!root.is_file);
         assert_eq!(root.levels.len(), 1);
         assert_eq!(names(&root.levels[0]), ["README.md", "a/", "z/"]);
         assert_eq!(root.levels[0][0].mode, 0o100_644);
         assert_eq!(root.levels[0][1].mode, 0o040_000);
 
-        let directory = tree_path(head_tree(&repo), Path::new("a/b")).unwrap();
+        let directory = head_path(&repo, "a/b").unwrap();
         assert!(!directory.is_file);
         assert_eq!(directory.levels.len(), 3);
         assert_eq!(names(&directory.levels[1]), ["b/", "side.txt"]);
         assert_eq!(names(&directory.levels[2]), ["deep.txt"]);
 
-        let file = tree_path(head_tree(&repo), Path::new("a/b/deep.txt")).unwrap();
+        let file = head_path(&repo, "a/b/deep.txt").unwrap();
         assert!(file.is_file);
         assert_eq!(file.levels.len(), 3);
         assert_eq!(names(&file.levels[2]), ["deep.txt"]);
@@ -1668,10 +1675,7 @@ mod tests {
         let repo = gix::open(&repo_dir.path).unwrap();
 
         for path in ["missing", "README.md/below", "..", "/README.md"] {
-            assert!(
-                tree_path(head_tree(&repo), Path::new(path)).is_err(),
-                "{path} should not exist"
-            );
+            assert!(head_path(&repo, path).is_none(), "{path} should not exist");
         }
     }
 
@@ -1701,7 +1705,7 @@ mod tests {
         git(&repo_dir.path, &["commit", "-m", "submodules"]);
         let repo = gix::open(&repo_dir.path).unwrap();
 
-        let vendor = tree_path(head_tree(&repo), Path::new("vendor")).unwrap();
+        let vendor = head_path(&repo, "vendor").unwrap();
         let urls: Vec<_> = vendor.levels[1]
             .iter()
             .map(|entry| match &entry.kind {
@@ -1723,7 +1727,7 @@ mod tests {
             ]
         );
 
-        assert!(tree_path(head_tree(&repo), Path::new("vendor/ssh")).is_err());
+        assert!(head_path(&repo, "vendor/ssh").is_none());
     }
 
     #[test]
