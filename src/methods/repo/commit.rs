@@ -21,6 +21,8 @@ pub struct View {
     pub commit: Arc<Commit>,
     pub branch: Option<Arc<str>>,
     pub dl_branch: Arc<str>,
+    /// The full id of the commit, if the request named the commit by an id (which may be a
+    /// prefix of the full id).
     pub id: Option<String>,
 }
 
@@ -44,11 +46,14 @@ pub async fn handle(
         fetch_commit(query.id.as_deref(), open_repo),
     )?;
 
+    // The snapshot page takes only a full id.
+    let id = query.id.map(|_| commit.get().oid().to_string());
+
     Ok(into_response(View {
         repo,
         commit,
         branch: query.branch,
-        id: query.id,
+        id,
         dl_branch,
     }))
 }
