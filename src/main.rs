@@ -210,7 +210,8 @@ pub struct Args {
     /// that are allowed to be exposed by gitore.
     #[clap(long, env = "REPOSITORY_LIST")]
     repository_list: Option<PathBuf>,
-    /// Configures the metadata refresh interval (eg. "never" or "60s")
+    /// How long the indexer waits after it finishes a pass before it starts the next one (eg.
+    /// "60s"), or "never" to index only at startup and on SIGHUP
     #[clap(long, env="REFRESH_INTERVAL", default_value_t = RefreshInterval::Duration(Duration::from_secs(300)))]
     refresh_interval: RefreshInterval,
     /// Configures the request timeout.
@@ -382,9 +383,11 @@ async fn main() -> Result<(), anyhow::Error> {
     }
 }
 
-/// The number of SST files that RocksDB may keep open at once. Without a limit, RocksDB keeps
-/// every SST file of the database open, and a process may have only 1024 open files by default.
-/// Once RocksDB can't open an SST file that it has just written, it fails every later write.
+/// The size of `RocksDB`'s cache of open SST files. `RocksDB` holds more files open than this only
+/// while iterators and compactions are using them. Without a limit, it keeps every SST file of
+/// the database open, and a process that systemd starts may have only 1024 open files unless
+/// its unit says otherwise. A flush that can't open the SST file that it has just written leaves
+/// `RocksDB` failing every write.
 const MAX_OPEN_SST_FILES: i32 = 256;
 
 /// Opens the database in the directory `path`, creating it if it doesn't exist. If the database
