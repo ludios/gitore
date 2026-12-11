@@ -24,7 +24,6 @@ use crate::{
     },
 };
 
-
 /// Returns `error` if the database caused it, so that `?` ends the indexing pass: a database that
 /// fails for one repository fails for the next one too. Returns `Ok` for any other error, which
 /// costs only the repository or the reference that it came from.

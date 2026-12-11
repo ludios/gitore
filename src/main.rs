@@ -413,9 +413,9 @@ fn open_db(path: &Path) -> Result<Arc<rocksdb::DB>, anyhow::Error> {
             (COMMIT_COUNT_FAMILY.to_string(), Options::default()),
         ];
 
-        // RocksDB opens a database only if every one of its column families is named, and a
-        // database with an older schema can have column families that this schema lacks. There
-        // is nothing to list if the database doesn't exist yet.
+        // RocksDB opens a database for writing only if every one of its column families is
+        // named, and a database with an older schema can have column families that this schema
+        // lacks. `list_cf` fails if the database doesn't exist yet, and then there aren't any.
         for name in rocksdb::DB::list_cf(&db_options, path).unwrap_or_default() {
             if !families.iter().any(|(known, _)| *known == name) {
                 families.push((name, Options::default()));
