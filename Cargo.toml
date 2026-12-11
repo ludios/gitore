@@ -85,7 +85,7 @@ tree-sitter-highlight = "0.27"
 unix_mode = "0.1"
 uuid = { version = "1.11", features = ["v4"] }
 v_htmlescape = "1.0"
-xxhash-rust = { version = "0.8.15", features = ["const_xxh3", "xxh3"] }
+xxhash-rust = { version = "0.8.15", features = ["const_xxh3"] }
 yoke = { version = "0.8", features = ["derive"] }
 
 [features]

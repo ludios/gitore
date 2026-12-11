@@ -1,7 +1,5 @@
-use anyhow::{Context, bail};
 use askama::Template;
 use axum::{Extension, extract::Query, response::IntoResponse};
-use gix::ObjectId;
 use itertools::Itertools;
 use serde::Deserialize;
 use std::path::PathBuf;
@@ -11,21 +9,15 @@ use std::{
     sync::Arc,
 };
 
-use crate::database::schema::tree::{
-    ArchivedSortedTree, ArchivedSortedTreeItem, ArchivedTreeItemKind, SortedTree, Tree, TreeItem,
-    YokedSortedTree, YokedTreeItem, YokedTreeItemKeyUtf8,
-};
 use crate::{
     Git, ResponseEither,
-    git::FileWithContent,
+    git::{FileWithContent, TreeEntry, TreeEntryKind},
     into_response,
     methods::{
         filters,
         repo::{ChildPath, Repository, RepositoryPath, Result},
     },
 };
-
-use super::log::get_branch_commits;
 
 #[derive(Deserialize)]
 pub struct UriQuery {
@@ -53,26 +45,37 @@ impl Display for UriQuery {
     }
 }
 
+/// The sidebar's listing of one directory. A subdirectory that the page's path passes through is
+/// listed in turn, inside it.
 #[derive(Template)]
 #[template(path = "partials/file_tree.html")]
 pub struct FileTree<'a> {
-    pub inner: &'a ArchivedSortedTree,
+    /// The entries of this directory, then the entries of each directory below it that the
+    /// page's path names, from the outermost inwards. Never empty.
+    pub levels: &'a [Vec<TreeEntry>],
     pub base: &'a Repository,
+    /// This directory's path from the root directory, with a `/` before each component.
     pub path_stack: String,
     pub query: &'a UriQuery,
-    pub repo_path: Option<&'a Path>,
+    /// The page's path, relative to this directory.
+    pub repo_path: &'a Path,
 }
 
 impl<'a> FileTree<'a> {
     pub fn new(
-        inner: &'a ArchivedSortedTree,
+        levels: &'a [Vec<TreeEntry>],
         base: &'a Repository,
         path_stack: String,
         query: &'a UriQuery,
-        repo_path: Option<&'a Path>,
+        repo_path: &'a Path,
     ) -> Self {
+        assert!(
+            !levels.is_empty(),
+            "a FileTree lists at least one directory"
+        );
+
         Self {
-            inner,
+            levels,
             base,
             path_stack,
             query,
@@ -80,8 +83,27 @@ impl<'a> FileTree<'a> {
         }
     }
 
-    pub fn get_next_repo_path_if_parent(&self, name: &str) -> Option<&Path> {
-        self.repo_path.and_then(|v| v.strip_prefix(name).ok())
+    /// Returns whether the page's path passes through, or ends at, this directory's entry `name`.
+    pub fn is_on_path(&self, name: &str) -> bool {
+        self.repo_path.starts_with(name)
+    }
+
+    /// Returns the listing of this directory's subdirectory `name`, or `None` if the page's path
+    /// doesn't pass through that subdirectory.
+    pub fn child(&self, name: &str) -> Option<FileTree<'a>> {
+        let repo_path = self.repo_path.strip_prefix(name).ok()?;
+        let levels = &self.levels[1..];
+        if levels.is_empty() {
+            return None;
+        }
+
+        Some(FileTree::new(
+            levels,
+            self.base,
+            format!("{}/{}", self.path_stack, name),
+            self.query,
+            repo_path,
+        ))
     }
 }
 
@@ -90,27 +112,39 @@ impl<'a> FileTree<'a> {
 #[allow(clippy::module_name_repetitions)]
 pub struct TreeView {
     pub repo: Repository,
-    pub items: Vec<(YokedTreeItemKeyUtf8, usize, YokedTreeItem)>,
+    /// The entries of the root directory, then the entries of each directory that `repo_path`
+    /// names, from the outermost inwards. Never empty.
+    pub levels: Vec<Vec<TreeEntry>>,
     pub query: UriQuery,
+    /// The path of the directory that the page shows, from the root directory.
     pub repo_path: PathBuf,
     pub branch: Option<Arc<str>>,
-    pub full_tree: YokedSortedTree,
+}
+
+impl TreeView {
+    /// Returns the entries of the directory that the page shows.
+    pub fn entries(&self) -> &[TreeEntry] {
+        self.levels.last().expect("levels is never empty")
+    }
+
+    /// Returns the path, from the root directory, of the shown directory's entry `name`.
+    pub fn entry_path(&self, name: &str) -> String {
+        self.repo_path.join(name).display().to_string()
+    }
 }
 
 #[derive(Template)]
 #[template(path = "repo/file.html")]
 pub struct FileView {
     pub repo: Repository,
+    /// The path of the file that the page shows, from the root directory.
     pub repo_path: PathBuf,
     pub query: UriQuery,
     pub file: FileWithContent,
     pub branch: Option<Arc<str>>,
-    pub full_tree: YokedSortedTree,
-}
-
-enum LookupResult {
-    RealPath,
-    Children(Vec<(YokedTreeItemKeyUtf8, usize, YokedTreeItem)>),
+    /// The entries of the root directory, then the entries of each directory that `repo_path`
+    /// names, from the outermost inwards. Never empty.
+    pub levels: Vec<Vec<TreeEntry>>,
 }
 
 pub async fn handle(
@@ -118,120 +152,42 @@ pub async fn handle(
     Extension(RepositoryPath(repository_path)): Extension<RepositoryPath>,
     Extension(ChildPath(child_path)): Extension<ChildPath>,
     Extension(git): Extension<Arc<Git>>,
-    Extension(db_orig): Extension<Arc<rocksdb::DB>>,
     Query(query): Query<UriQuery>,
 ) -> Result<impl IntoResponse> {
-    let db = db_orig.clone();
-    let (query, repo, tree_id) = tokio::task::spawn_blocking(move || {
-        let tree_id = if let Some(id) = query.id.as_deref() {
-            let oid = ObjectId::from_hex(id.as_bytes())
-                .context("Failed to parse tree hash")?;
-            anyhow::ensure!(
-                matches!(oid.kind(), gix::hash::Kind::Sha1),
-                "SHA-256 object IDs are not yet supported"
-            );
-            Tree::find(&db, oid)
-                .context("Failed to lookup tree")?
-                .context("Couldn't find tree with given id")?
-        } else {
-            let repository = crate::database::schema::repository::Repository::open(&db, &*repo)?
-                .context("Repository does not exist")?;
-            let commit = get_branch_commits(&repository, &db, query.branch.as_deref(), 1, 0)?
-                .into_iter()
-                .next()
-                .context("Branch not found")?;
-            commit.get().tree.to_native()
-        };
+    let open_repo = git.repo(repository_path, query.branch.clone()).await?;
+    let tree_path = open_repo
+        .clone()
+        .tree_path(child_path.clone(), query.id.as_deref())
+        .await?;
+    let repo_path = child_path.clone().unwrap_or_default();
 
-        Ok::<_, anyhow::Error>((query, repo, tree_id))
-    })
-    .await
-    .context("failed to join tree_id task")??;
-
-    let db = db_orig.clone();
-    let (repo, child_path, lookup_result) = tokio::task::spawn_blocking(move || {
-        if let Some(path) = &child_path {
-            if let Some(item) =
-                TreeItem::find_exact(&db, tree_id, path.as_os_str().as_encoded_bytes())?
-            {
-                if let ArchivedTreeItemKind::File = item.get().kind {
-                    return Ok((repo, child_path, LookupResult::RealPath));
-                }
-            }
-        }
-
-        let path = child_path
-            .as_ref()
-            .map(|v| v.as_os_str().as_encoded_bytes())
-            .unwrap_or_default();
-
-        let tree_items = TreeItem::find_prefix(&db, tree_id, Some(path))
-            // don't take the current path the user is on
-            .filter_ok(|(k, _)| !k.get()[path.len()..].is_empty())
-            // only take direct descendents
-            .filter_ok(|(k, _)| {
-                memchr::memrchr(b'/', &k.get()[path.len()..]).is_none_or(|v| v == 0)
-            })
-            .map_ok(|(k, v)| {
-                (
-                    k.try_map_project(|v, _| simdutf8::basic::from_utf8(v))
-                        .expect("invalid utf8"),
-                    path.len(),
-                    v,
-                )
-            })
-            .try_collect::<_, Vec<_>, _>()?;
-
-        if tree_items.is_empty() {
-            bail!("Path doesn't exist in tree");
-        }
-
-        Ok::<_, anyhow::Error>((repo, child_path, LookupResult::Children(tree_items)))
-    })
-    .await
-    .context("failed to join on tokio task")??;
-
-    Ok(match lookup_result {
-        LookupResult::RealPath => {
-            let open_repo = git.repo(repository_path, query.branch.clone()).await?;
-            let file = open_repo
-                .path(child_path.clone(), query.id.as_deref(), !query.raw)
-                .await?;
-
-            if query.raw {
-                ResponseEither::Right(file.content)
-            } else {
-                let db = db_orig.clone();
-                let full_tree = tokio::task::spawn_blocking(move || SortedTree::get(tree_id, &db))
-                    .await
-                    .context("failed to join on tokio task")??
-                    .context("missing file tree")?;
-
-                ResponseEither::Left(ResponseEither::Right(into_response(FileView {
-                    repo,
-                    file,
-                    branch: query.branch.clone(),
-                    repo_path: child_path.unwrap_or_default(),
-                    full_tree,
-                    query,
-                })))
-            }
-        }
-        LookupResult::Children(items) => {
-            let db = db_orig.clone();
-            let full_tree = tokio::task::spawn_blocking(move || SortedTree::get(tree_id, &db))
-                .await
-                .context("failed to join on tokio task")??
-                .context("missing file tree")?;
-
-            ResponseEither::Left(ResponseEither::Left(into_response(TreeView {
+    if !tree_path.is_file {
+        return Ok(ResponseEither::Left(ResponseEither::Left(into_response(
+            TreeView {
                 repo,
-                items,
+                levels: tree_path.levels,
                 branch: query.branch.clone(),
                 query,
-                repo_path: child_path.unwrap_or_default(),
-                full_tree,
-            })))
-        }
-    })
+                repo_path,
+            },
+        ))));
+    }
+
+    let file = open_repo
+        .path(child_path, query.id.as_deref(), !query.raw)
+        .await?;
+    if query.raw {
+        return Ok(ResponseEither::Right(file.content));
+    }
+
+    Ok(ResponseEither::Left(ResponseEither::Right(into_response(
+        FileView {
+            repo,
+            file,
+            branch: query.branch.clone(),
+            repo_path,
+            levels: tree_path.levels,
+            query,
+        },
+    ))))
 }

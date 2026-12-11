@@ -5,7 +5,7 @@ use std::{
     fmt::{Display, Formatter},
     future::IntoFuture,
     net::{IpAddr, Ipv6Addr, SocketAddr},
-    path::PathBuf,
+    path::{Path, PathBuf},
     str::FromStr,
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
@@ -23,10 +23,7 @@ use axum::{
 };
 use clap::Parser;
 use const_format::formatcp;
-use database::schema::{
-    SCHEMA_VERSION,
-    prefixes::{TREE_FAMILY, TREE_ITEM_FAMILY},
-};
+use database::schema::SCHEMA_VERSION;
 use rocksdb::{Options, SliceTransform};
 use serde::Serialize;
 use tokio::{
@@ -265,7 +262,7 @@ async fn main() -> Result<(), anyhow::Error> {
         .with(logger_layer)
         .init();
 
-    let db = open_db(&args)?;
+    let db = open_db(&args.db_store)?;
     let index_status = Arc::new(IndexStatus::default());
 
     let indexer_wakeup_task = run_indexer(
@@ -382,7 +379,9 @@ async fn main() -> Result<(), anyhow::Error> {
     }
 }
 
-fn open_db(args: &Args) -> Result<Arc<rocksdb::DB>, anyhow::Error> {
+/// Opens the database in the directory `path`, creating it if it doesn't exist. If the database
+/// was written with another schema version, deletes all of its contents first.
+fn open_db(path: &Path) -> Result<Arc<rocksdb::DB>, anyhow::Error> {
     loop {
         let mut db_options = Options::default();
         db_options.create_missing_column_families(true);
@@ -400,24 +399,24 @@ fn open_db(args: &Args) -> Result<Arc<rocksdb::DB>, anyhow::Error> {
             std::mem::size_of::<u64>(),
         )); // repository id prefix
 
-        let mut tree_item_family_options = Options::default();
-        tree_item_family_options.set_prefix_extractor(SliceTransform::create_fixed_prefix(
-            std::mem::size_of::<u64>(),
-        ));
+        let mut families = vec![
+            (COMMIT_FAMILY.to_string(), commit_family_options),
+            (REPOSITORY_FAMILY.to_string(), Options::default()),
+            (TAG_FAMILY.to_string(), tag_family_options),
+            (REFERENCE_FAMILY.to_string(), Options::default()),
+            (COMMIT_COUNT_FAMILY.to_string(), Options::default()),
+        ];
 
-        let db = rocksdb::DB::open_cf_with_opts(
-            &db_options,
-            &args.db_store,
-            vec![
-                (COMMIT_FAMILY, commit_family_options),
-                (REPOSITORY_FAMILY, Options::default()),
-                (TAG_FAMILY, tag_family_options),
-                (REFERENCE_FAMILY, Options::default()),
-                (COMMIT_COUNT_FAMILY, Options::default()),
-                (TREE_FAMILY, Options::default()),
-                (TREE_ITEM_FAMILY, tree_item_family_options),
-            ],
-        )?;
+        // RocksDB opens a database only if every one of its column families is named, and a
+        // database with an older schema can have column families that this schema lacks. There
+        // is nothing to list if the database doesn't exist yet.
+        for name in rocksdb::DB::list_cf(&db_options, path).unwrap_or_default() {
+            if !families.iter().any(|(known, _)| *known == name) {
+                families.push((name, Options::default()));
+            }
+        }
+
+        let db = rocksdb::DB::open_cf_with_opts(&db_options, path, families)?;
 
         let needs_schema_regen = match db.get("schema_version")? {
             Some(v) if v.as_slice() != SCHEMA_VERSION.as_bytes() => Some(Some(v)),
@@ -436,7 +435,7 @@ fn open_db(args: &Args) -> Result<Arc<rocksdb::DB>, anyhow::Error> {
             warn!("Clearing outdated database ({old_version} != {SCHEMA_VERSION})");
 
             drop(db);
-            rocksdb::DB::destroy(&Options::default(), &args.db_store)?;
+            rocksdb::DB::destroy(&Options::default(), path)?;
         } else {
             break Ok(Arc::new(db));
         }
@@ -555,8 +554,38 @@ impl<A: IntoResponse, B: IntoResponse> IntoResponse for ResponseEither<A, B> {
 
 #[cfg(test)]
 mod test {
+    use rocksdb::Options;
+
+    use super::{SCHEMA_VERSION, open_db};
+
     #[test]
-    fn placeholder() {
-        assert!(true);
+    fn open_db_clears_a_database_with_another_schema() {
+        let path = std::env::temp_dir().join(format!("gitore-db-test-{}", uuid::Uuid::new_v4()));
+
+        // An older schema's database, with a column family that this schema lacks.
+        let mut options = Options::default();
+        options.create_if_missing(true);
+        options.create_missing_column_families(true);
+        let old = rocksdb::DB::open_cf(&options, &path, ["tree_item"]).unwrap();
+        old.put("schema_version", "0").unwrap();
+        old.put("leftover", "x").unwrap();
+        drop(old);
+
+        let db = open_db(&path).unwrap();
+        assert_eq!(
+            db.get("schema_version").unwrap().as_deref(),
+            Some(SCHEMA_VERSION.as_bytes())
+        );
+        assert_eq!(db.get("leftover").unwrap(), None);
+        assert!(db.cf_handle("tree_item").is_none());
+        db.put("kept", "x").unwrap();
+        drop(db);
+
+        // The same schema's database is opened as it is.
+        let db = open_db(&path).unwrap();
+        assert_eq!(db.get("kept").unwrap().as_deref(), Some(b"x".as_slice()));
+        drop(db);
+
+        std::fs::remove_dir_all(&path).unwrap();
     }
 }

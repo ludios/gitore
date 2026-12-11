@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::HashSet,
     ffi::OsStr,
     fmt::Debug,
     io::{BufRead, BufReader},
@@ -8,21 +8,12 @@ use std::{
 };
 
 use anyhow::Context;
-use gix::{
-    ObjectId, Reference, Url,
-    actor::SignatureRef,
-    bstr::{BStr, ByteSlice},
-    object::Kind,
-    objs::tree::EntryKind,
-    refs::Category,
-    url::Scheme,
-};
+use gix::{Reference, actor::SignatureRef, bstr::ByteSlice, object::Kind, refs::Category};
 
 use itertools::{Either, Itertools};
 use rocksdb::WriteBatch;
 use time::{OffsetDateTime, UtcOffset};
 use tracing::{error, info, info_span, instrument, trace, warn};
-use xxhash_rust::xxh3::Xxh3;
 
 use crate::{
     IndexStatus,
@@ -31,10 +22,8 @@ use crate::{
         repository::{ArchivedRepository, Repository, RepositoryId},
         tag::{Tag, TagTree},
     },
-    git::{PathVisitor, PathVisitorHandler},
 };
 
-use super::schema::tree::{SortedTree, SortedTreeItem, Tree, TreeItem, TreeItemKind, TreeKey};
 
 pub fn run(
     scan_path: &Path,
@@ -200,18 +189,6 @@ fn update_repository_reflog(scan_path: &Path, db: Arc<rocksdb::DB>, index_status
             }
         };
 
-        let submodules = match git_repository.submodules() {
-            Ok(submodules) => submodules
-                .into_iter()
-                .flatten()
-                .filter_map(|v| Some((v.name().to_path_lossy().to_path_buf(), v.url().ok()?)))
-                .collect::<BTreeMap<_, _>>(),
-            Err(error) => {
-                error!(%error, "Failed to read submodules for {relative_path}");
-                continue;
-            }
-        };
-
         let mut valid_references = Vec::new();
 
         for reference in references {
@@ -238,7 +215,6 @@ fn update_repository_reflog(scan_path: &Path, db: Arc<rocksdb::DB>, index_status
                 db.clone(),
                 &git_repository,
                 false,
-                &submodules,
                 index_status,
             ) {
                 error!(%error, "Failed to update reflog for {relative_path}@{:?}", valid_references.last());
@@ -259,7 +235,6 @@ fn branch_index_update(
     db: Arc<rocksdb::DB>,
     git_repository: &gix::Repository,
     force_reindex: bool,
-    submodules: &BTreeMap<PathBuf, Url>,
     index_status: &IndexStatus,
 ) -> Result<(), anyhow::Error> {
     info!("{}: Refreshing indexes", reference.name().shorten());
@@ -286,8 +261,6 @@ fn branch_index_update(
         None
     };
 
-    let mut hasher = Xxh3::new();
-    let mut tree_cache = HashMap::new();
     let tree_len = commit_tree.len()?;
     let mut new_revs = Vec::new();
     let mut seen = latest_indexed.is_none();
@@ -324,17 +297,7 @@ fn branch_index_update(
             let author = commit.author()?;
             let committer = commit.committer()?;
 
-            let tree = git_repository.find_tree(commit.tree())?;
-            let tree_id = index_tree(
-                &db,
-                &mut batch,
-                &tree,
-                &mut hasher,
-                &mut tree_cache,
-                submodules,
-            )?;
-
-            Commit::new(oid, &commit, author, committer, tree_id)?.insert(
+            Commit::new(oid, &commit, author, committer)?.insert(
                 &commit_tree,
                 tree_len + i,
                 &mut batch,
@@ -359,157 +322,11 @@ fn branch_index_update(
             db,
             git_repository,
             true,
-            submodules,
             index_status,
         );
     }
 
     Ok(())
-}
-
-fn index_tree(
-    database: &rocksdb::DB,
-    batch: &mut WriteBatch,
-    tree: &gix::Tree<'_>,
-    hasher: &mut Xxh3,
-    tree_cache: &mut HashMap<ObjectId, u64>,
-    submodules: &BTreeMap<PathBuf, Url>,
-) -> Result<u64, anyhow::Error> {
-    if let Some(existing) = tree_cache.get(&tree.id) {
-        return Ok(*existing);
-    }
-
-    if let Some(existing) = Tree::find(database, tree.id)? {
-        tree_cache.insert(tree.id, existing);
-        return Ok(existing);
-    }
-
-    hasher.reset();
-    tree.traverse()
-        .breadthfirst(&mut PathVisitor::new(TreeHasherVisitor { hasher }))?;
-    let digest = hasher.digest();
-
-    if !TreeItem::contains(database, digest)? {
-        let mut sorted_out = SortedTree::default();
-
-        tree.traverse()
-            .breadthfirst(&mut PathVisitor::new(TreeItemIndexerVisitor {
-                buffer: Vec::new(),
-                digest,
-                database,
-                batch,
-                submodules,
-                sorted: &mut sorted_out,
-            }))?;
-
-        sorted_out.insert(digest, database, batch)?;
-    }
-
-    Tree {
-        indexed_tree_id: digest,
-    }
-    .insert(database, batch, tree.id)?;
-    tree_cache.insert(tree.id, digest);
-
-    Ok(digest)
-}
-
-/// Walks the entire tree and hashes all the (path, mode)s so trees can be deduplicated.
-///
-/// Note: unlike git's tree oid, this does not take into account blob contents.
-struct TreeHasherVisitor<'a> {
-    hasher: &'a mut Xxh3,
-}
-
-impl PathVisitorHandler for TreeHasherVisitor<'_> {
-    fn visit(
-        &mut self,
-        entry: &gix::objs::tree::EntryRef<'_>,
-        path: &BStr,
-    ) -> gix::traverse::tree::visit::Action {
-        self.hasher.update(path);
-        self.hasher.update(&entry.mode.value().to_ne_bytes());
-        gix::traverse::tree::visit::Action::Continue(true)
-    }
-}
-
-struct TreeItemIndexerVisitor<'a> {
-    digest: u64,
-    buffer: Vec<u8>,
-    sorted: &'a mut SortedTree,
-    database: &'a rocksdb::DB,
-    batch: &'a mut WriteBatch,
-    submodules: &'a BTreeMap<PathBuf, Url>,
-}
-
-impl PathVisitorHandler for TreeItemIndexerVisitor<'_> {
-    fn visit(
-        &mut self,
-        entry: &gix::objs::tree::EntryRef<'_>,
-        path: &BStr,
-    ) -> gix::traverse::tree::visit::Action {
-        let kind = match entry.mode.kind() {
-            EntryKind::Blob | EntryKind::BlobExecutable | EntryKind::Link => TreeItemKind::File,
-            EntryKind::Commit => {
-                let Some(mut url) = self
-                    .submodules
-                    .get(&path.to_path_lossy().into_owned())
-                    .cloned()
-                else {
-                    return gix::traverse::tree::visit::Action::Continue(true);
-                };
-
-                if matches!(url.scheme, Scheme::Git | Scheme::Ssh) {
-                    url.scheme = Scheme::Https;
-                }
-
-                match entry.oid.as_bytes().try_into() {
-                    Ok(oid) => TreeItemKind::Submodule(super::schema::tree::Submodule {
-                        url: url.to_string(),
-                        oid,
-                    }),
-                    Err(_) => return gix::traverse::tree::visit::Action::Continue(true),
-                }
-            }
-            EntryKind::Tree => TreeItemKind::Tree,
-        };
-
-        // TODO: this could be more optimised doing a recursive DFS to not have to keep diving deep into self.sorted
-        if !entry.mode.is_tree() {
-            let mut tree = &mut *self.sorted;
-            let mut offset = 0;
-            for end in memchr::memchr_iter(b'/', path) {
-                let path = &path[offset..end];
-                offset = end + 1;
-
-                tree = match tree
-                    .0
-                    .entry(TreeKey(path.to_string()))
-                    .or_insert(SortedTreeItem::Directory(SortedTree::default()))
-                {
-                    SortedTreeItem::Directory(dir) => dir,
-                    SortedTreeItem::File => panic!("a file is somehow not in a directory"),
-                };
-            }
-            tree.0
-                .insert(TreeKey(path[offset..].to_string()), SortedTreeItem::File);
-        }
-
-        TreeItem {
-            mode: entry.mode.value(),
-            kind,
-        }
-        .insert(
-            &mut self.buffer,
-            self.digest,
-            path,
-            self.database,
-            self.batch,
-        )
-        .expect("failed to insert TreeItem");
-
-        gix::traverse::tree::visit::Action::Continue(true)
-    }
 }
 
 #[instrument(skip(db))]
@@ -529,24 +346,11 @@ fn update_repository_tags(scan_path: &Path, db: Arc<rocksdb::DB>, index_status: 
             continue;
         };
 
-        let submodules = match git_repository.submodules() {
-            Ok(submodules) => submodules
-                .into_iter()
-                .flatten()
-                .filter_map(|v| Some((v.name().to_path_lossy().to_path_buf(), v.url().ok()?)))
-                .collect::<BTreeMap<_, _>>(),
-            Err(error) => {
-                error!(%error, "Failed to read submodules for {relative_path}");
-                continue;
-            }
-        };
-
         if let Err(error) = tag_index_scan(
             &relative_path,
             db_repository.get(),
             db.clone(),
             &git_repository,
-            &submodules,
         ) {
             error!(%error, "Failed to update tags for {relative_path}");
         }
@@ -559,7 +363,6 @@ fn tag_index_scan(
     db_repository: &ArchivedRepository,
     db: Arc<rocksdb::DB>,
     git_repository: &gix::Repository,
-    submodules: &BTreeMap<PathBuf, Url>,
 ) -> Result<(), anyhow::Error> {
     let tag_tree = db_repository.tag_tree(db);
 
@@ -575,7 +378,7 @@ fn tag_index_scan(
 
     // insert any git tags that are missing from the index
     for tag_name in git_tags.difference(&indexed_tags) {
-        tag_index_update(tag_name, git_repository, &tag_tree, submodules)?;
+        tag_index_update(tag_name, git_repository, &tag_tree)?;
     }
 
     // remove any extra tags that the index has
@@ -626,7 +429,6 @@ fn tag_index_update(
     tag_name: &str,
     git_repository: &gix::Repository,
     tag_tree: &TagTree,
-    submodules: &BTreeMap<PathBuf, Url>,
 ) -> Result<(), anyhow::Error> {
     let mut reference = git_repository
         .find_reference(tag_name)
@@ -635,31 +437,14 @@ fn tag_index_update(
     let sort_time = tag_sort_time(&reference)?;
     let target_commit = tag_target_commit(&reference)?;
 
-    let tree_id = if let Ok(tree) = reference.peel_to_tree() {
-        let mut batch = WriteBatch::default();
-        let tree_id = index_tree(
-            &tag_tree.db,
-            &mut batch,
-            &tree,
-            &mut Xxh3::new(),
-            &mut HashMap::new(),
-            submodules,
-        )?;
-        tag_tree.db.write_without_wal(batch)?;
-        Some(tree_id)
-    } else {
-        None
-    };
-
     match reference.peel_to_tag() {
         Ok(tag) => {
             info!("{}: Indexing newly discovered tag", tag_name);
-            Tag::new(tag.tagger()?, sort_time, target_commit, tree_id)?
-                .insert(tag_tree, tag_name)?;
+            Tag::new(tag.tagger()?, sort_time, target_commit)?.insert(tag_tree, tag_name)?;
         }
         Err(_) if is_lightweight => {
             info!("{}: Indexing newly discovered lightweight tag", tag_name);
-            Tag::new(None, sort_time, target_commit, tree_id)?.insert(tag_tree, tag_name)?;
+            Tag::new(None, sort_time, target_commit)?.insert(tag_tree, tag_name)?;
         }
         Err(e) => {
             warn!("{}: Unable to peel ref to tag: {}", tag_name, e);

@@ -12,7 +12,7 @@
 {{ sidebar_toggle::sidebar_toggle("Open file browser") }}
 <div class="two-col">
   <div class="sidebar">
-      {{ FileTree::new(full_tree.get(), &self.repo, Default::default(), query, Some(repo_path)).render()?|safe }}
+      {{ FileTree::new(levels, &self.repo, Default::default(), query, repo_path).render()?|safe }}
   </div>
 
   <div class="table-responsive">
@@ -25,25 +25,23 @@
       </thead>
 
       <tbody>
-        {% for (name, name_split, item) in items -%}
+        {% for entry in self.entries() -%}
         <tr>
           <td>
-            <pre>{{ item.get().mode.to_native()|file_perms }}</pre>
+            <pre>{{ *entry.mode|file_perms }}</pre>
           </td>
-          {% set local_name = name.get()[*name_split..] -%}
-          {% set local_name = local_name.strip_prefix('/').unwrap_or(local_name) -%}
-          {% match item.get().kind -%}
-          {%- when ArchivedTreeItemKind::Tree -%}
+          {% match entry.kind -%}
+          {%- when TreeEntryKind::Directory -%}
           <td>
-            <pre><a class="nested-tree" href="/{{ repo.display() }}/tree/{{ name.get() }}{{ query }}">{{ local_name }}</a></pre>
+            <pre><a class="nested-tree" href="/{{ repo.display() }}/tree/{{ self.entry_path(entry.name) }}{{ query }}">{{ entry.name }}</a></pre>
           </td>
-          {%- when ArchivedTreeItemKind::File -%}
+          {%- when TreeEntryKind::File -%}
           <td>
-            <pre><a href="/{{ repo.display() }}/tree/{{ name.get() }}{{ query }}">{{ local_name }}</a></pre>
+            <pre><a href="/{{ repo.display() }}/tree/{{ self.entry_path(entry.name) }}{{ query }}">{{ entry.name }}</a></pre>
           </td>
-          {%- when ArchivedTreeItemKind::Submodule with (submodule) -%}
+          {%- when TreeEntryKind::Submodule with (submodule) -%}
           <td>
-            <pre>🔗 <a href="{{ submodule.url }}">{{ local_name }}</a> @ {{ submodule.oid|hex }}</pre>
+            <pre>🔗 {% if let Some(url) = submodule.url %}<a href="{{ url }}">{{ entry.name }}</a>{% else %}{{ entry.name }}{% endif %} @ {{ submodule.oid }}</pre>
           </td>
           {%- endmatch %}
         </tr>

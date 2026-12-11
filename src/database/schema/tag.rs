@@ -17,7 +17,6 @@ pub struct Tag {
     pub tagger: Option<Author>,
     pub sort_time: Option<(i64, i32)>,
     pub target_commit: Option<[u8; 20]>,
-    pub tree_id: Option<u64>,
 }
 
 impl Tag {
@@ -25,13 +24,11 @@ impl Tag {
         tagger: Option<SignatureRef<'_>>,
         sort_time: Option<(i64, i32)>,
         target_commit: Option<[u8; 20]>,
-        tree_id: Option<u64>,
     ) -> Result<Self, anyhow::Error> {
         Ok(Self {
             tagger: tagger.map(TryFrom::try_from).transpose()?,
             sort_time,
             target_commit,
-            tree_id,
         })
     }
 

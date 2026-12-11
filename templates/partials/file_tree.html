@@ -1,25 +1,41 @@
 <div class="dropdown-link">
-	{% for (name, item) in inner.0.iter() -%}
-	{% let next_repo_path = get_next_repo_path_if_parent(name.0) -%}
-	{% match item -%}
-    {% when ArchivedSortedTreeItem::File -%}
+	{% for entry in levels[0] -%}
+	{% match entry.kind -%}
+    {% when TreeEntryKind::File -%}
     <div class="dropdown-label">
-        <a class="link{% if next_repo_path.is_some() %} selected{% endif %}" href="/{{ base.display() }}/tree{{ path_stack }}/{{ name.0 }}{{ query }}">📄 {{ name.0 }}</a>
+        <a class="link{% if self.is_on_path(entry.name) %} selected{% endif %}" href="/{{ base.display() }}/tree{{ path_stack }}/{{ entry.name }}{{ query }}">📄 {{ entry.name }}</a>
     </div>
 
-    {% when ArchivedSortedTreeItem::Directory with (inner) -%}
+    {% when TreeEntryKind::Submodule with (submodule) -%}
+    <div class="dropdown-label">
+        {% if let Some(url) = submodule.url -%}
+        <a class="link" href="{{ url }}">🔗 {{ entry.name }}</a>
+        {%- else -%}
+        <span class="link">🔗 {{ entry.name }}</span>
+        {%- endif %}
+    </div>
+
+    {% when TreeEntryKind::Directory -%}
+    {% if let Some(child) = self.child(entry.name) -%}
     <div class="dropdown-label">
         <label>
-            <input type="checkbox"{% if next_repo_path.is_some() %} checked{% endif %}>
+            <input type="checkbox" checked>
             <div class="dropdown-toggle"><span>›</span></div>
-            <span class="sr-only">Open directory</span>
+            <span class="sr-only">Toggle directory</span>
         </label>
-        <a class="link" href="/{{ base.display() }}/tree{{ path_stack }}/{{ name.0 }}{{ query }}">📁 {{ name.0 }}</a>
+        <a class="link" href="/{{ base.display() }}/tree{{ path_stack }}/{{ entry.name }}{{ query }}">📁 {{ entry.name }}</a>
     </div>
 
     <div class="dropdown-content">
-        {{ FileTree::new(inner, self.base, format!("{}/{}", self.path_stack, name.0), query, *next_repo_path).render()?|safe }}
+        {{ child.render()?|safe }}
 	</div>
+    {% else -%}
+    {#- The page doesn't have this directory's entries, so opening it loads its page. -#}
+    <div class="dropdown-label">
+        <a class="dropdown-toggle" href="/{{ base.display() }}/tree{{ path_stack }}/{{ entry.name }}{{ query }}" aria-hidden="true" tabindex="-1"><span>›</span></a>
+        <a class="link" href="/{{ base.display() }}/tree{{ path_stack }}/{{ entry.name }}{{ query }}">📁 {{ entry.name }}</a>
+    </div>
+    {% endif -%}
 	{% endmatch -%}
 	{% endfor -%}
 </div>
