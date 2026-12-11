@@ -3,7 +3,7 @@
     <a href="/{{ repo.display() }}/tree/{{ query }}">{{ repo.display() }}</a>
     {%- for child in repo_path.ancestors().collect_vec().into_iter().rev() -%}
         {%- if let Some(file_name) = child.file_name() -%}
-            /<a href="/{{ repo.display() }}/tree/{{ child.display() }}{{ query }}">
+            /<a href="/{{ repo.display() }}/tree/{{ child.display()|urlencode }}{{ query }}">
                 {{- file_name.to_string_lossy() -}}
             </a>
         {%- endif -%}

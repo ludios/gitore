@@ -23,6 +23,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use path_clean::PathClean;
+use percent_encoding::percent_decode_str;
 
 use self::{
     about::handle as handle_about,
@@ -51,11 +52,15 @@ pub async fn service(mut request: Request<Body>) -> Response {
         .get::<Arc<PathBuf>>()
         .expect("scan_path missing");
 
+    // Decode before cleaning, so that an encoded ".." can't escape scan_path.
+    let Ok(decoded) = percent_decode_str(request.uri().path()).decode_utf8() else {
+        return InvalidRequest.into_response();
+    };
     let ParsedUri {
         uri,
         child_path,
         action,
-    } = parse_uri(request.uri().path().trim_matches('/'));
+    } = parse_uri(decoded.trim_matches('/'));
 
     let uri = Path::new(uri).clean();
 

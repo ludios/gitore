@@ -6,4 +6,3 @@
 - A RocksDB background error (for example a flush that fails with "Too many open files") is kept: every later write and flush returns that same error until the database is reopened. The log then names the same SST file in every error. The indexer ends its pass at the first `rocksdb::Error` (`end_pass_on_database_error`).
 - Removing a column family needs a `SCHEMA_VERSION` bump. `open_db` also opens the column families that an older schema left, because RocksDB refuses to open a database unless every column family is named, and the version can only be read from an open database.
 - To test against a large repository: `git clone --bare --shared ~/code/system/nixpkgs`, then delete all but a few branches in the clone (the checkout has 322 branches).
-- The tree page doesn't percent-decode the path, so a file whose name has a space or a non-ASCII character can't be opened (500). This was so before schema 8 too.
