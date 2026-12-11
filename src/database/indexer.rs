@@ -25,12 +25,28 @@ use crate::{
 };
 
 
+/// Returns `error` if the database caused it, so that `?` ends the indexing pass: a database that
+/// fails for one repository fails for the next one too. Returns `Ok` for any other error, which
+/// costs only the repository or the reference that it came from.
+fn end_pass_on_database_error(error: anyhow::Error) -> Result<(), anyhow::Error> {
+    if error.chain().any(|cause| cause.is::<rocksdb::Error>()) {
+        Err(error)
+    } else {
+        Ok(())
+    }
+}
+
+/// Runs one indexing pass: brings the database's repositories, branches and tags up to date with
+/// the repositories below `scan_path` (only those that the file `repository_list` names, if it
+/// is given), and reports the progress to `index_status`.
+///
+/// Returns the error if the database failed; the pass ended there.
 pub fn run(
     scan_path: &Path,
     repository_list: Option<&Path>,
     db: &Arc<rocksdb::DB>,
     index_status: &IndexStatus,
-) {
+) -> Result<(), anyhow::Error> {
     let span = info_span!("index_update");
     let _entered = span.enter();
 
@@ -40,18 +56,16 @@ pub fn run(
     // for each repository, and close / reopen the repo with gixoxide to avoid running out of available
     // slots. See codeberg.org/kallisti5/gitore/issues/22.
 
-    update_repository_metadata(scan_path, repository_list, db, index_status);
-    update_repository_reflog(scan_path, db.clone(), index_status);
-    update_repository_tags(scan_path, db.clone(), index_status);
+    update_repository_metadata(scan_path, repository_list, db, index_status)?;
+    update_repository_reflog(scan_path, db.clone(), index_status)?;
+    update_repository_tags(scan_path, db.clone(), index_status)?;
 
     info!("Flushing to disk");
     index_status.begin_phase("flushing", 0);
-
-    if let Err(error) = db.flush() {
-        error!(%error, "Failed to flush database to disk");
-    }
+    db.flush().context("Failed to flush database to disk")?;
 
     info!("Finished index update");
+    Ok(())
 }
 
 #[instrument(skip(db))]
@@ -60,7 +74,7 @@ fn update_repository_metadata(
     repository_list: Option<&Path>,
     db: &rocksdb::DB,
     index_status: &IndexStatus,
-) {
+) -> Result<(), anyhow::Error> {
     let mut discovered = Vec::new();
     discover_repositories(scan_path, repository_list, &mut discovered);
     index_status.begin_phase("metadata", discovered.len() as u64);
@@ -84,6 +98,7 @@ fn update_repository_metadata(
                 // a reindex and we could enter into an infinite loop if there's a bug
                 // or something
                 error!(%error, "Failed to open repository index {}, please consider nuking database", relative.display());
+                end_pass_on_database_error(error)?;
                 continue;
             }
         };
@@ -118,8 +133,11 @@ fn update_repository_metadata(
 
         if let Err(error) = res {
             warn!(%error, "Failed to insert repository");
+            end_pass_on_database_error(error)?;
         }
     }
+
+    Ok(())
 }
 
 fn find_default_branch(repo: &gix::Repository) -> Result<Option<String>, anyhow::Error> {
@@ -157,12 +175,16 @@ fn find_last_committed_time(repo: &gix::Repository) -> Result<OffsetDateTime, an
 }
 
 #[instrument(skip(db))]
-fn update_repository_reflog(scan_path: &Path, db: Arc<rocksdb::DB>, index_status: &IndexStatus) {
+fn update_repository_reflog(
+    scan_path: &Path,
+    db: Arc<rocksdb::DB>,
+    index_status: &IndexStatus,
+) -> Result<(), anyhow::Error> {
     let repos = match Repository::fetch_all(&db) {
         Ok(v) => v,
         Err(error) => {
             error!(%error, "Failed to read repository index to update reflog, consider deleting database directory");
-            return;
+            return end_pass_on_database_error(error);
         }
     };
     index_status.begin_phase("reflog", repos.len() as u64);
@@ -218,13 +240,17 @@ fn update_repository_reflog(scan_path: &Path, db: Arc<rocksdb::DB>, index_status
                 index_status,
             ) {
                 error!(%error, "Failed to update reflog for {relative_path}@{:?}", valid_references.last());
+                end_pass_on_database_error(error)?;
             }
         }
 
         if let Err(error) = db_repository.get().replace_heads(&db, &valid_references) {
             error!(%error, "Failed to update heads");
+            end_pass_on_database_error(error)?;
         }
     }
+
+    Ok(())
 }
 
 #[instrument(skip(reference, db_repository, db, git_repository))]
@@ -330,12 +356,16 @@ fn branch_index_update(
 }
 
 #[instrument(skip(db))]
-fn update_repository_tags(scan_path: &Path, db: Arc<rocksdb::DB>, index_status: &IndexStatus) {
+fn update_repository_tags(
+    scan_path: &Path,
+    db: Arc<rocksdb::DB>,
+    index_status: &IndexStatus,
+) -> Result<(), anyhow::Error> {
     let repos = match Repository::fetch_all(&db) {
         Ok(v) => v,
         Err(error) => {
             error!(%error, "Failed to read repository index to update tags, consider deleting database directory");
-            return;
+            return end_pass_on_database_error(error);
         }
     };
     index_status.begin_phase("tags", repos.len() as u64);
@@ -353,8 +383,11 @@ fn update_repository_tags(scan_path: &Path, db: Arc<rocksdb::DB>, index_status: 
             &git_repository,
         ) {
             error!(%error, "Failed to update tags for {relative_path}");
+            end_pass_on_database_error(error)?;
         }
     }
+
+    Ok(())
 }
 
 #[instrument(skip(db_repository, db, git_repository))]
@@ -623,5 +656,90 @@ fn open_discovered_repo(path: &Path) -> Option<gix::Repository> {
             warn!(%error, "Failed to reopen repository {} for metadata indexing", path.display());
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, process::Command, sync::Arc};
+
+    use anyhow::Context;
+    use rocksdb::Options;
+    use uuid::Uuid;
+
+    use super::{end_pass_on_database_error, run};
+    use crate::{
+        IndexStatus,
+        database::schema::{commit::CommitTree, repository::Repository},
+        open_db,
+    };
+
+    #[test]
+    fn only_a_database_error_ends_the_pass() {
+        let database_error = rocksdb::DB::open_for_read_only(&Options::default(), "", false)
+            .context("opening")
+            .context("indexing")
+            .unwrap_err();
+        assert!(end_pass_on_database_error(database_error).is_err());
+
+        let other_error = anyhow::anyhow!("a reference points nowhere").context("indexing");
+        assert!(end_pass_on_database_error(other_error).is_ok());
+    }
+
+    #[test]
+    fn run_indexes_commits_and_stops_when_the_database_fails() {
+        let dir = std::env::temp_dir().join(format!("gitore-indexer-test-{}", Uuid::new_v4()));
+        let scan_path = dir.join("repos");
+        let repo = scan_path.join("one.git");
+        fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let status = Command::new("git").args(args).current_dir(&repo).status();
+            assert!(status.unwrap().success(), "git {args:?} failed");
+        };
+        git(&["init", "--bare", "--initial-branch=main"]);
+        let commit = [
+            "-c",
+            "user.name=gitore-test",
+            "-c",
+            "user.email=gitore@example.com",
+            "commit-tree",
+            "-m",
+            "initial",
+            // the empty tree
+            "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        ];
+        let output = Command::new("git")
+            .args(commit)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let commit = String::from_utf8(output.stdout).unwrap();
+        git(&["update-ref", "refs/heads/main", commit.trim()]);
+
+        let db_path = dir.join("db");
+        let db = open_db(&db_path).unwrap();
+        run(&scan_path, None, &db, &IndexStatus::default()).unwrap();
+        let indexed = Repository::open(&db, "one.git").unwrap().unwrap();
+        let commits: CommitTree = indexed.get().commit_tree(db.clone(), "refs/heads/main");
+        assert_eq!(commits.len().unwrap(), 1);
+        drop(indexed);
+        drop(commits);
+        drop(db);
+
+        // A database that is open only for reading fails every write.
+        let families = rocksdb::DB::list_cf(&Options::default(), &db_path).unwrap();
+        let read_only =
+            rocksdb::DB::open_cf_for_read_only(&Options::default(), &db_path, families, false);
+        let error = run(
+            &scan_path,
+            None,
+            &Arc::new(read_only.unwrap()),
+            &IndexStatus::default(),
+        )
+        .unwrap_err();
+        assert!(error.chain().any(|cause| cause.is::<rocksdb::Error>()));
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

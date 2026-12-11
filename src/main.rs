@@ -471,12 +471,15 @@ async fn run_indexer(
             {
                 index_status.start_run();
                 let _guard = IndexGuard(&index_status);
-                crate::database::indexer::run(
+                let result = crate::database::indexer::run(
                     &scan_path,
                     repository_list.as_deref(),
                     &db,
                     &index_status,
                 );
+                if let Err(error) = result {
+                    error!("The database failed, so the index update ended early: {error:#}");
+                }
             }
             info!("Finished periodic index");
 
