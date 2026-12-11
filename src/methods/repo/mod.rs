@@ -43,16 +43,15 @@ use crate::database::schema::{
 
 pub const DEFAULT_BRANCHES: [&str; 2] = ["refs/heads/master", "refs/heads/main"];
 
-/// How many leading segments of a request's path are tried as a repository's path. This bounds
-/// the lookups for a long path; a repository nested deeper than this in the scan path can't be
-/// served.
-const MAX_REPOSITORY_DEPTH: usize = 16;
+/// The longest path, in bytes, that Linux opens (`PATH_MAX`). The indexer opens a repository by
+/// its full path, so no indexed repository has a longer path relative to the scan path.
+const MAX_PATH_LENGTH: usize = 4096;
 
 /// Splits a request's path at its slashes and percent-decodes each segment, leaving out empty
 /// segments and ".".
 ///
 /// Returns `None` if a segment doesn't decode to UTF-8, or decodes to ".." or to a name with a
-/// slash: neither a repository nor a tree entry has such a name.
+/// slash: a repository or a tree entry can't have such a name.
 fn path_segments(path: &str) -> Option<Vec<String>> {
     let mut segments = Vec::new();
     for segment in path.split('/') {
@@ -65,25 +64,6 @@ fn path_segments(path: &str) -> Option<Vec<String>> {
         }
     }
     Some(segments)
-}
-
-/// Finds the repository that a request's path is in: the fewest leading `segments` that make up
-/// a path that `is_repository` accepts, which takes a path relative to the scan path.
-///
-/// Returns the repository's path, and the segments after it (which name the page). Returns `None`
-/// if no repository's path is made up of leading segments.
-fn split_at_repository(
-    segments: &[String],
-    is_repository: impl Fn(&Path) -> bool,
-) -> Option<(PathBuf, &[String])> {
-    let mut repository = PathBuf::new();
-    for (count, segment) in segments.iter().take(MAX_REPOSITORY_DEPTH).enumerate() {
-        repository.push(segment);
-        if is_repository(&repository) {
-            return Some((repository, &segments[count + 1..]));
-        }
-    }
-    None
 }
 
 /// Returns the page that `page` (the segments of a request's path after the repository's path)
@@ -113,6 +93,38 @@ fn parse_page(page: &[String]) -> Option<(HandlerAction, Option<PathBuf>)> {
         _ => return None,
     };
     Some((action, None))
+}
+
+/// Finds the repository and the page that a request's path names.
+///
+/// Tries each run of leading `segments`, shortest first, as the path of a repository that
+/// `is_repository` accepts (it takes a path relative to the scan path), and the segments after
+/// the run as the name of a page. A shorter run that is a repository's path can be left in the
+/// index by a repository that was removed, so a longer run gets its turn when the rest doesn't
+/// name a page.
+///
+/// Returns the repository's path, the page, and for the tree page the path inside the tree
+/// (`None` for the root directory). Returns `None` if the path doesn't name a page of any
+/// repository.
+fn find_page(
+    segments: &[String],
+    is_repository: impl Fn(&Path) -> bool,
+) -> Option<(PathBuf, HandlerAction, Option<PathBuf>)> {
+    let mut repository = PathBuf::new();
+    for (count, segment) in segments.iter().enumerate() {
+        repository.push(segment);
+        // This also bounds the lookups for a long path.
+        if repository.as_os_str().len() > MAX_PATH_LENGTH {
+            break;
+        }
+        if !is_repository(&repository) {
+            continue;
+        }
+        if let Some((action, child_path)) = parse_page(&segments[count + 1..]) {
+            return Some((repository, action, child_path));
+        }
+    }
+    None
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -149,11 +161,8 @@ pub async fn service(mut request: Request<Body>) -> Response {
     let is_repository = |path: &Path| {
         crate::database::schema::repository::Repository::exists(db, path).unwrap_or_default()
     };
-    let Some((repository, page)) = split_at_repository(&segments, is_repository) else {
+    let Some((repository, action, child_path)) = find_page(&segments, is_repository) else {
         return RepositoryNotFound.into_response();
-    };
-    let Some((action, child_path)) = parse_page(page) else {
-        return InvalidRequest.into_response();
     };
     let path = scan_path.join(&repository);
 
@@ -283,7 +292,7 @@ mod tests {
 
     use super::{
         HandlerAction::{self, *},
-        MAX_REPOSITORY_DEPTH, parse_page, path_segments, split_at_repository,
+        MAX_PATH_LENGTH, find_page, path_segments,
     };
 
     /// Returns the repository, the page and the path inside the tree that the request's path
@@ -294,9 +303,7 @@ mod tests {
     ) -> Option<(PathBuf, HandlerAction, Option<PathBuf>)> {
         let segments = path_segments(path)?;
         let is_repository = |path: &Path| repositories.iter().any(|r| Path::new(r) == path);
-        let (repository, page) = split_at_repository(&segments, is_repository)?;
-        let (action, child_path) = parse_page(page)?;
-        Some((repository, action, child_path))
+        find_page(&segments, is_repository)
     }
 
     #[test]
@@ -372,14 +379,28 @@ mod tests {
     }
 
     #[test]
-    fn looks_for_a_repository_in_the_first_segments_only() {
+    fn finds_a_repository_below_another_repositorys_path() {
+        let repositories = ["g", "g/r.git"];
+        let expected = Some(("g/r.git".into(), Log, None));
+        assert_eq!(parse("/g/r.git/log", &repositories), expected);
+        let expected = Some(("g".into(), Log, None));
+        assert_eq!(parse("/g/log", &repositories), expected);
+    }
+
+    #[test]
+    fn finds_a_deep_repository_but_bounds_the_lookups() {
+        let deep = vec!["d"; 100].join("/");
+        let expected = Some((deep.clone().into(), Summary, None));
+        assert_eq!(parse(&format!("/{deep}"), &[&deep]), expected);
+
         let lookups = Cell::new(0);
-        let segments = vec!["a".to_string(); 1000];
+        let segments = vec!["a".to_string(); 10_000];
         let is_repository = |_: &Path| {
             lookups.set(lookups.get() + 1);
             false
         };
-        assert_eq!(split_at_repository(&segments, is_repository), None);
-        assert_eq!(lookups.get(), MAX_REPOSITORY_DEPTH);
+        assert_eq!(find_page(&segments, is_repository), None);
+        // The path of n segments "a" is 2n - 1 bytes long.
+        assert_eq!(lookups.get(), MAX_PATH_LENGTH / 2);
     }
 }
