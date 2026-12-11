@@ -12,11 +12,11 @@
     {% for (name, commit) in branches -%}
     {% set commit_info = commit.commit.get() %}
     <tr>
-        <td><a href="/{{ repo.display() }}/log/?h={{ name }}">{{ name }}</a></td>
+        <td><a href="/{{ repo.display() }}/log/?h={{ name|urlencode }}">{{ name }}</a></td>
         <td>
             <a href="/{{ repo.display() }}/commit/?id={{ commit_info.hash|hex }}">{{ commit_info.summary }}</a>
             {% for tag in commit.tags -%}
-            <p class="tag"><a href="/{{ repo.display() }}/tag/?h={{ tag }}">{{ tag }}</a></p>
+            <p class="tag"><a href="/{{ repo.display() }}/tag/?h={{ tag|urlencode }}">{{ tag }}</a></p>
             {%- endfor %}
         </td>
         <td>
@@ -46,8 +46,8 @@
     <tbody>
     {% for (name, tag) in tags -%}
     <tr>
-        <td><a href="/{{ repo.display() }}/tag/?h={{ name.get() }}">{{- name.get() -}}</a></td>
-        <td><a href="/{{ repo.display() }}/snapshot?h={{ name.get() }}">{{- name.get() -}}.tar.gz</a></td>
+        <td><a href="/{{ repo.display() }}/tag/?h={{ name.get()|urlencode }}">{{- name.get() -}}</a></td>
+        <td><a href="/{{ repo.display() }}/snapshot?h={{ name.get()|urlencode }}">{{- name.get() -}}.tar.gz</a></td>
         <td>
             {% if let Some(tagger) = tag.get().tagger.as_ref() -%}
             <img src="{{ tagger.email|gravatar }}" width="13" height="13">
@@ -93,7 +93,7 @@
                 {%- endif %}
             </a>
             {% for tag in commit.tags -%}
-            <p class="tag"><a href="/{{ repo.display() }}/tag/?h={{ tag }}">{{ tag }}</a></p>
+            <p class="tag"><a href="/{{ repo.display() }}/tag/?h={{ tag|urlencode }}">{{ tag }}</a></p>
             {%- endfor %}
         </td>
         <td>

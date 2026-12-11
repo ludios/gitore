@@ -42,7 +42,7 @@ impl Display for UriQuery {
         }
 
         if let Some(branch) = self.branch.as_deref() {
-            write!(f, "{prefix}h={branch}")?;
+            write!(f, "{prefix}h={}", filters::query_value(branch))?;
         }
 
         Ok(())

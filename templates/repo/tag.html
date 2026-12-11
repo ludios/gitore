@@ -35,7 +35,7 @@
     <tr>
         <th>download</th>
         <td colspan="2">
-            <pre><a href="/{{ repo.display() }}/snapshot?h={{ tag.get().name }}">{{ tag.get().name }}.tar.gz</a></pre>
+            <pre><a href="/{{ repo.display() }}/snapshot?h={{ tag.get().name|urlencode }}">{{ tag.get().name }}.tar.gz</a></pre>
         </td>
     </tr>
     </tbody>
