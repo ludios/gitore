@@ -112,117 +112,55 @@ struct ParsedUri<'a> {
     child_path: Option<PathBuf>,
 }
 
+/// Splits a request's path into the repository's path, the page, and the path inside the tree.
+///
+/// `uri` is the decoded path, without its leading and trailing slashes. A path that names
+/// neither a page nor the tree is a repository's summary page.
 fn parse_uri(uri: &str) -> ParsedUri<'_> {
-    let mut uri_parts = memchr::memchr_iter(b'/', uri.as_bytes());
+    static TREE_FINDER: LazyLock<memchr::memmem::Finder> =
+        LazyLock::new(|| memchr::memmem::Finder::new(b"/tree/"));
 
-    let original_uri = uri;
-    let (action, mut uri) = if let Some(idx) = uri_parts.next_back() {
-        (uri.get(idx + 1..), &uri[..idx])
-    } else {
-        (None, uri)
+    // Look for the tree first, because a path inside the tree can end in a page's name.
+    if let Some(idx) = TREE_FINDER.find(uri.as_bytes()) {
+        return ParsedUri {
+            action: HandlerAction::Tree,
+            uri: &uri[..idx],
+            child_path: Some(Path::new(&uri[idx + "/tree/".len()..]).clean()),
+        };
+    }
+
+    let Some((repository, page)) = uri.rsplit_once('/') else {
+        return ParsedUri {
+            action: HandlerAction::Summary,
+            uri,
+            child_path: None,
+        };
+    };
+    let (repository, action) = match page {
+        "about" => (repository, HandlerAction::About),
+        "git-upload-pack" => (repository, HandlerAction::SmartGit),
+        "refs" => {
+            if let Some(repository) = repository.strip_suffix("/info") {
+                (repository, HandlerAction::SmartGit)
+            } else {
+                (repository, HandlerAction::Refs)
+            }
+        }
+        "log" => (repository, HandlerAction::Log),
+        "tree" => (repository, HandlerAction::Tree),
+        "commit" => (repository, HandlerAction::Commit),
+        "diff" => (repository, HandlerAction::Diff),
+        "patch" => (repository, HandlerAction::Patch),
+        "tag" => (repository, HandlerAction::Tag),
+        "snapshot" => (repository, HandlerAction::Snapshot),
+        "summary" => (repository, HandlerAction::Summary),
+        _ => (uri, HandlerAction::Summary),
     };
 
-    match action {
-        Some("about") => ParsedUri {
-            action: HandlerAction::About,
-            uri,
-            child_path: None,
-        },
-        Some("git-upload-pack") => ParsedUri {
-            action: HandlerAction::SmartGit,
-            uri,
-            child_path: None,
-        },
-        Some("refs") => {
-            if let Some(idx) = uri_parts.next_back() {
-                if uri.get(idx + 1..) == Some("info") {
-                    ParsedUri {
-                        action: HandlerAction::SmartGit,
-                        uri: &uri[..idx],
-                        child_path: None,
-                    }
-                } else {
-                    ParsedUri {
-                        action: HandlerAction::Refs,
-                        uri,
-                        child_path: None,
-                    }
-                }
-            } else {
-                ParsedUri {
-                    action: HandlerAction::Refs,
-                    uri,
-                    child_path: None,
-                }
-            }
-        }
-        Some("log") => ParsedUri {
-            action: HandlerAction::Log,
-            uri,
-            child_path: None,
-        },
-        Some("tree") => ParsedUri {
-            action: HandlerAction::Tree,
-            uri,
-            child_path: None,
-        },
-        Some("commit") => ParsedUri {
-            action: HandlerAction::Commit,
-            uri,
-            child_path: None,
-        },
-        Some("diff") => ParsedUri {
-            action: HandlerAction::Diff,
-            uri,
-            child_path: None,
-        },
-        Some("patch") => ParsedUri {
-            action: HandlerAction::Patch,
-            uri,
-            child_path: None,
-        },
-        Some("tag") => ParsedUri {
-            action: HandlerAction::Tag,
-            uri,
-            child_path: None,
-        },
-        Some("snapshot") => ParsedUri {
-            action: HandlerAction::Snapshot,
-            uri,
-            child_path: None,
-        },
-        Some("summary") => ParsedUri {
-            action: HandlerAction::Summary,
-            uri,
-            child_path: None,
-        },
-        Some(_) => {
-            static TREE_FINDER: LazyLock<memchr::memmem::Finder> =
-                LazyLock::new(|| memchr::memmem::Finder::new(b"/tree/"));
-
-            uri = original_uri;
-
-            // match tree children
-            if let Some(idx) = TREE_FINDER.find(uri.as_bytes()) {
-                ParsedUri {
-                    action: HandlerAction::Tree,
-                    uri: &uri[..idx],
-                    // 6 is the length of /tree/
-                    child_path: Some(Path::new(&uri[idx + 6..]).clean()),
-                }
-            } else {
-                ParsedUri {
-                    action: HandlerAction::Summary,
-                    uri,
-                    child_path: None,
-                }
-            }
-        }
-        None => ParsedUri {
-            action: HandlerAction::Summary,
-            uri,
-            child_path: None,
-        },
+    ParsedUri {
+        action,
+        uri: repository,
+        child_path: None,
     }
 }
 
@@ -330,4 +268,47 @@ impl IntoResponse for Error {
 pub struct Refs {
     heads: BTreeMap<String, CommitWithTags>,
     tags: Vec<(YokedString, YokedTag)>,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::{
+        HandlerAction::{self, Log, Refs, SmartGit, Summary, Tree},
+        ParsedUri, parse_uri,
+    };
+
+    /// Returns a `ParsedUri` for the page `action` of the repository `uri`, with the path
+    /// `child_path` inside the tree.
+    fn parsed<'a>(action: HandlerAction, uri: &'a str, child_path: Option<&str>) -> ParsedUri<'a> {
+        ParsedUri {
+            action,
+            uri,
+            child_path: child_path.map(PathBuf::from),
+        }
+    }
+
+    #[test]
+    fn parse_uri_finds_the_page() {
+        let cases = [
+            ("repo.git", Summary, "repo.git"),
+            ("group/repo.git", Summary, "group/repo.git"),
+            ("group/repo.git/log", Log, "group/repo.git"),
+            ("repo.git/refs", Refs, "repo.git"),
+            ("repo.git/info/refs", SmartGit, "repo.git"),
+            ("repo.git/tree", Tree, "repo.git"),
+        ];
+        for (uri, action, repository) in cases {
+            assert_eq!(parse_uri(uri), parsed(action, repository, None), "{uri}");
+        }
+    }
+
+    #[test]
+    fn parse_uri_takes_a_page_name_inside_the_tree_as_a_path() {
+        for path in ["src/log", "info/refs", "a/tree/b"] {
+            let uri = format!("repo.git/tree/{path}");
+            assert_eq!(parse_uri(&uri), parsed(Tree, "repo.git", Some(path)));
+        }
+    }
 }
