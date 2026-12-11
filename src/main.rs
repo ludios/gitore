@@ -7,7 +7,10 @@ use std::{
     net::{IpAddr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
     str::FromStr,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        mpsc::{RecvTimeoutError, TrySendError},
+    },
     time::Duration,
 };
 
@@ -452,10 +455,14 @@ fn open_db(path: &Path) -> Result<Arc<rocksdb::DB>, anyhow::Error> {
     }
 }
 
-/// Runs the indexer in a thread of its own: one pass now, then one pass after each SIGHUP and,
-/// unless `refresh_interval` is `Never`, one pass `refresh_interval` after each pass ends.
+/// Runs the indexer in a thread of its own: one pass now, and then one pass each time that a
+/// SIGHUP arrives or, unless `refresh_interval` is `Never`, `refresh_interval` passes with the
+/// indexer idle. SIGHUPs that arrive during a pass start only one more pass.
 ///
-/// Returns once that thread has stopped, which only a panic in it causes.
+/// `scan_path`, `repository_list` and `index_status` are what `indexer::run` takes, and `db` is
+/// the database that it fills.
+///
+/// Returns once the indexing thread has stopped, which only a panic in it causes.
 async fn run_indexer(
     db: Arc<rocksdb::DB>,
     scan_path: PathBuf,
@@ -463,8 +470,7 @@ async fn run_indexer(
     refresh_interval: RefreshInterval,
     index_status: Arc<IndexStatus>,
 ) {
-    let runtime = tokio::runtime::Handle::current();
-    let mut sighup = signal(SignalKind::hangup()).expect("could not subscribe to sighup");
+    let (sighup_send, sighup_recv) = std::sync::mpsc::sync_channel::<()>(1);
     let (stopped_send, stopped_recv) = oneshot::channel::<()>();
 
     std::thread::spawn(move || {
@@ -490,24 +496,32 @@ async fn run_indexer(
                     &db,
                     &index_status,
                 );
-                if let Err(error) = result {
-                    error!("The database failed, so the index update ended early: {error:#}");
+                match result {
+                    Ok(()) => info!("Finished periodic index"),
+                    Err(error) => error!("The index update ended early: {error:#}"),
                 }
             }
-            info!("Finished periodic index");
 
             // The interval starts when a pass ends. If it started when a pass starts, passes that
             // take longer than the interval would run back to back.
-            runtime.block_on(async {
-                match refresh_interval {
-                    RefreshInterval::Never => {
-                        sighup.recv().await;
-                    }
-                    RefreshInterval::Duration(interval) => {
-                        let _ = tokio::time::timeout(interval, sighup.recv()).await;
-                    }
-                }
-            });
+            let woken = match refresh_interval {
+                RefreshInterval::Never => sighup_recv.recv().map_err(RecvTimeoutError::from),
+                RefreshInterval::Duration(interval) => sighup_recv.recv_timeout(interval),
+            };
+            if woken == Err(RecvTimeoutError::Disconnected) {
+                // The runtime is shutting down.
+                break;
+            }
+        }
+    });
+
+    tokio::spawn(async move {
+        let mut sighup = signal(SignalKind::hangup()).expect("could not subscribe to sighup");
+        while sighup.recv().await.is_some() {
+            // A full channel already holds the wake-up for the pass that this SIGHUP asks for.
+            if let Err(TrySendError::Disconnected(())) = sighup_send.try_send(()) {
+                break;
+            }
         }
     });
 
