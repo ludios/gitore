@@ -29,7 +29,7 @@ use serde::Serialize;
 use tokio::{
     net::TcpListener,
     signal::unix::{SignalKind, signal},
-    sync::mpsc,
+    sync::oneshot,
 };
 use tower_http::{cors::CorsLayer, timeout::TimeoutLayer};
 use tower_layer::layer_fn;
@@ -265,7 +265,7 @@ async fn main() -> Result<(), anyhow::Error> {
     let db = open_db(&args.db_store)?;
     let index_status = Arc::new(IndexStatus::default());
 
-    let indexer_wakeup_task = run_indexer(
+    let indexer_stopped = run_indexer(
         db.clone(),
         args.scan_path.clone(),
         args.repository_list.clone(),
@@ -371,7 +371,7 @@ async fn main() -> Result<(), anyhow::Error> {
 
     tokio::select! {
         res = server => res.context("failed to run server"),
-        res = indexer_wakeup_task => res.context("failed to run indexer"),
+        () = indexer_stopped => Err(anyhow::anyhow!("the indexing thread has stopped")),
         _ = tokio::signal::ctrl_c() => {
             info!("Received ctrl-c, shutting down");
             Ok(())
@@ -448,14 +448,20 @@ fn open_db(path: &Path) -> Result<Arc<rocksdb::DB>, anyhow::Error> {
     }
 }
 
+/// Runs the indexer in a thread of its own: one pass now, then one pass after each SIGHUP and,
+/// unless `refresh_interval` is `Never`, one pass `refresh_interval` after each pass ends.
+///
+/// Returns once that thread has stopped, which only a panic in it causes.
 async fn run_indexer(
     db: Arc<rocksdb::DB>,
     scan_path: PathBuf,
     repository_list: Option<PathBuf>,
     refresh_interval: RefreshInterval,
     index_status: Arc<IndexStatus>,
-) -> Result<(), tokio::task::JoinError> {
-    let (indexer_wakeup_send, mut indexer_wakeup_recv) = mpsc::channel(10);
+) {
+    let runtime = tokio::runtime::Handle::current();
+    let mut sighup = signal(SignalKind::hangup()).expect("could not subscribe to sighup");
+    let (stopped_send, stopped_recv) = oneshot::channel::<()>();
 
     std::thread::spawn(move || {
         struct IndexGuard<'a>(&'a IndexStatus);
@@ -465,6 +471,9 @@ async fn run_indexer(
                 self.0.finish_run();
             }
         }
+
+        // Dropped when this thread stops, which wakes `stopped_recv`.
+        let _stopped_send = stopped_send;
 
         loop {
             info!("Running periodic index");
@@ -483,36 +492,22 @@ async fn run_indexer(
             }
             info!("Finished periodic index");
 
-            if indexer_wakeup_recv.blocking_recv().is_none() {
-                break;
-            }
+            // The interval starts when a pass ends. If it started when a pass starts, passes that
+            // take longer than the interval would run back to back.
+            runtime.block_on(async {
+                match refresh_interval {
+                    RefreshInterval::Never => {
+                        sighup.recv().await;
+                    }
+                    RefreshInterval::Duration(interval) => {
+                        let _ = tokio::time::timeout(interval, sighup.recv()).await;
+                    }
+                }
+            });
         }
     });
 
-    tokio::spawn({
-        let mut sighup = signal(SignalKind::hangup()).expect("could not subscribe to sighup");
-        let build_sleeper = move || async move {
-            match refresh_interval {
-                RefreshInterval::Never => futures_util::future::pending().await,
-                RefreshInterval::Duration(v) => tokio::time::sleep(v).await,
-            }
-        };
-
-        async move {
-            loop {
-                tokio::select! {
-                    _ = sighup.recv() => {},
-                    () = build_sleeper() => {},
-                }
-
-                if indexer_wakeup_send.send(()).await.is_err() {
-                    error!("Indexing thread has died, shutting down indexer");
-                    break;
-                }
-            }
-        }
-    })
-    .await
+    let _ = stopped_recv.await;
 }
 
 #[must_use]
