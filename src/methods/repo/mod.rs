@@ -143,6 +143,11 @@ enum HandlerAction {
     Summary,
 }
 
+/// Answers a request for a page of a repository, or for `git http-backend` during a clone.
+///
+/// `request` carries the scan path (`Arc<PathBuf>`) and the index (`Arc<rocksdb::DB>`) as
+/// extensions. The response is 404 if the path doesn't decode, or doesn't name a page of an
+/// indexed repository.
 // this is some wicked, wicked abuse of axum right here...
 #[allow(clippy::trait_duplication_in_bounds)] // clippy seems a bit.. lost
 pub async fn service(mut request: Request<Body>) -> Response {

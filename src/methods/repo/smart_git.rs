@@ -27,6 +27,9 @@ use crate::{
     methods::repo::{RepositoryPath, Result, SmartGitPath},
 };
 
+/// Runs `git http-backend` on the repository at `repository_path`, with `path_info` (such as
+/// "/info/refs") as its `PATH_INFO` and the request's method, query, headers and body as its CGI
+/// request, and streams back its response.
 #[allow(clippy::unused_async)]
 pub async fn handle(
     Extension(RepositoryPath(repository_path)): Extension<RepositoryPath>,
