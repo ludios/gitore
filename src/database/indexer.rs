@@ -18,6 +18,7 @@ use tracing::{error, info, info_span, instrument, trace, warn};
 use crate::{
     IndexStatus,
     database::schema::{
+        WriteFailed,
         commit::Commit,
         prefixes::FAMILIES,
         repository::{ArchivedRepository, Repository, RepositoryId},
@@ -25,11 +26,11 @@ use crate::{
     },
 };
 
-/// Returns `error` if the database caused it, so that `?` ends the indexing pass: a database that
-/// fails for one repository fails for the next one too. Returns `Ok` for any other error, which
-/// costs only the repository or the reference that it came from.
-fn end_pass_on_database_error(error: anyhow::Error) -> Result<(), anyhow::Error> {
-    if error.chain().any(|cause| cause.is::<rocksdb::Error>()) {
+/// Returns `error` if a write to the database caused it, so that `?` ends the indexing pass:
+/// after a failed flush or compaction, `RocksDB` fails every write until it is reopened. Returns
+/// `Ok` for any other error; the caller has logged it and goes on with the pass.
+fn end_pass_on_write_failure(error: anyhow::Error) -> Result<(), anyhow::Error> {
+    if error.downcast_ref::<WriteFailed>().is_some() {
         Err(error)
     } else {
         Ok(())
@@ -40,7 +41,7 @@ fn end_pass_on_database_error(error: anyhow::Error) -> Result<(), anyhow::Error>
 /// the repositories below `scan_path` (only those that the file `repository_list` names, if it
 /// is given), and reports the progress to `index_status`.
 ///
-/// Returns the error if the database failed; the pass ended there.
+/// Returns the error if a write to the database failed; the pass ended there.
 pub fn run(
     scan_path: &Path,
     repository_list: Option<&Path>,
@@ -70,7 +71,7 @@ pub fn run(
         families.push(db.cf_handle(name).context("column family missing")?);
     }
     db.flush_cfs_opt(&families, &FlushOptions::default())
-        .context("Failed to flush database to disk")?;
+        .context(WriteFailed)?;
 
     info!("Finished index update");
     Ok(())
@@ -106,7 +107,6 @@ fn update_repository_metadata(
                 // a reindex and we could enter into an infinite loop if there's a bug
                 // or something
                 error!(%error, "Failed to open repository index {}, please consider nuking database", relative.display());
-                end_pass_on_database_error(error)?;
                 continue;
             }
         };
@@ -141,7 +141,7 @@ fn update_repository_metadata(
 
         if let Err(error) = res {
             warn!(%error, "Failed to insert repository");
-            end_pass_on_database_error(error)?;
+            end_pass_on_write_failure(error)?;
         }
     }
 
@@ -195,7 +195,7 @@ fn update_repository_reflog(
         Ok(v) => v,
         Err(error) => {
             error!(%error, "Failed to read repository index to update reflog, consider deleting database directory");
-            return end_pass_on_database_error(error);
+            return Ok(());
         }
     };
     index_status.begin_phase("reflog", repos.len() as u64);
@@ -251,13 +251,13 @@ fn update_repository_reflog(
                 index_status,
             ) {
                 error!(%error, "Failed to update reflog for {relative_path}@{:?}", valid_references.last());
-                end_pass_on_database_error(error)?;
+                end_pass_on_write_failure(error)?;
             }
         }
 
         if let Err(error) = db_repository.get().replace_heads(&db, &valid_references) {
             error!(%error, "Failed to update heads");
-            end_pass_on_database_error(error)?;
+            end_pass_on_write_failure(error)?;
         }
     }
 
@@ -343,7 +343,7 @@ fn branch_index_update(
         }
         index_status.update_reference_progress(processed_commits, i);
         commit_tree.update_counter(tree_len + i, &mut batch)?;
-        db.write_without_wal(batch)?;
+        db.write_without_wal(batch).context(WriteFailed)?;
     }
 
     if !seen && !force_reindex {
@@ -376,7 +376,7 @@ fn update_repository_tags(
         Ok(v) => v,
         Err(error) => {
             error!(%error, "Failed to read repository index to update tags, consider deleting database directory");
-            return end_pass_on_database_error(error);
+            return Ok(());
         }
     };
     index_status.begin_phase("tags", repos.len() as u64);
@@ -394,7 +394,7 @@ fn update_repository_tags(
             &git_repository,
         ) {
             error!(%error, "Failed to update tags for {relative_path}");
-            end_pass_on_database_error(error)?;
+            end_pass_on_write_failure(error)?;
         }
     }
 
@@ -678,25 +678,27 @@ mod tests {
     use rocksdb::Options;
     use uuid::Uuid;
 
-    use super::{end_pass_on_database_error, run};
+    use super::{end_pass_on_write_failure, run};
     use crate::{
         IndexStatus,
         database::schema::{
-            commit::CommitTree, prefixes::COMMIT_FAMILY, repository::Repository,
+            WriteFailed, commit::CommitTree, prefixes::COMMIT_FAMILY, repository::Repository,
         },
         open_db,
     };
 
     #[test]
-    fn only_a_database_error_ends_the_pass() {
-        let database_error = rocksdb::DB::open_for_read_only(&Options::default(), "", false)
-            .context("opening")
-            .context("indexing")
-            .unwrap_err();
-        assert!(end_pass_on_database_error(database_error).is_err());
+    fn only_a_failed_write_ends_the_pass() {
+        let database_error = || {
+            let no_database = rocksdb::DB::open_for_read_only(&Options::default(), "", false);
+            anyhow::Error::from(no_database.unwrap_err())
+        };
 
-        let other_error = anyhow::anyhow!("a reference points nowhere").context("indexing");
-        assert!(end_pass_on_database_error(other_error).is_ok());
+        let failed_write = database_error().context(WriteFailed).context("indexing");
+        assert!(end_pass_on_write_failure(failed_write).is_err());
+
+        let failed_read = database_error().context("indexing");
+        assert!(end_pass_on_write_failure(failed_read).is_ok());
     }
 
     #[test]
@@ -706,7 +708,13 @@ mod tests {
         let repo = scan_path.join("one.git");
         fs::create_dir_all(&repo).unwrap();
         let git = |args: &[&str]| {
-            let status = Command::new("git").args(args).current_dir(&repo).status();
+            let mut command = Command::new("git");
+            // A `GIT_DIR` from the caller would aim these commands at the caller's repository.
+            let status = command
+                .env_remove("GIT_DIR")
+                .args(args)
+                .current_dir(&repo)
+                .status();
             assert!(status.unwrap().success(), "git {args:?} failed");
         };
         git(&["init", "--bare", "--initial-branch=main"]);
@@ -722,6 +730,7 @@ mod tests {
             "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
         ];
         let output = Command::new("git")
+            .env_remove("GIT_DIR")
             .args(commit)
             .current_dir(&repo)
             .output()
@@ -760,7 +769,7 @@ mod tests {
             &IndexStatus::default(),
         )
         .unwrap_err();
-        assert!(error.chain().any(|cause| cause.is::<rocksdb::Error>()));
+        assert!(error.downcast_ref::<WriteFailed>().is_some());
 
         fs::remove_dir_all(&dir).unwrap();
     }

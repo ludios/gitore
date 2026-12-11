@@ -9,7 +9,7 @@ use rkyv::{Archive, Serialize};
 use yoke::{Yoke, Yokeable};
 
 use crate::database::schema::{
-    Yoked, commit::Author, prefixes::TAG_FAMILY, repository::RepositoryId,
+    WriteFailed, Yoked, commit::Author, prefixes::TAG_FAMILY, repository::RepositoryId,
 };
 
 #[derive(Serialize, Archive, Debug, Yokeable)]
@@ -60,7 +60,8 @@ impl TagTree {
         db_name.extend_from_slice(name.as_ref());
 
         self.db
-            .put_cf(cf, db_name, rkyv::to_bytes::<rkyv::rancor::Error>(value)?)?;
+            .put_cf(cf, db_name, rkyv::to_bytes::<rkyv::rancor::Error>(value)?)
+            .context(WriteFailed)?;
 
         Ok(())
     }
@@ -73,7 +74,7 @@ impl TagTree {
 
         let mut db_name = self.prefix.to_be_bytes().to_vec();
         db_name.extend_from_slice(name.as_ref());
-        self.db.delete_cf(cf, db_name)?;
+        self.db.delete_cf(cf, db_name).context(WriteFailed)?;
 
         Ok(())
     }

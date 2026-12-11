@@ -7,7 +7,7 @@ use rocksdb::IteratorMode;
 use yoke::{Yoke, Yokeable};
 
 use crate::database::schema::{
-    Yoked,
+    WriteFailed, Yoked,
     commit::CommitTree,
     prefixes::{REFERENCE_FAMILY, REPOSITORY_FAMILY},
     tag::TagTree,
@@ -71,7 +71,9 @@ impl Repository {
             .context("repository column family missing")?;
         let path = path.as_ref().to_str().context("invalid path")?;
 
-        database.put_cf(cf, path, rkyv::to_bytes::<rkyv::rancor::Error>(self)?)?;
+        database
+            .put_cf(cf, path, rkyv::to_bytes::<rkyv::rancor::Error>(self)?)
+            .context(WriteFailed)?;
 
         Ok(())
     }
@@ -111,11 +113,13 @@ impl ArchivedRepository {
             .cf_handle(REFERENCE_FAMILY)
             .context("missing reference column family")?;
 
-        database.put_cf(
-            cf,
-            self.id.0.to_native().to_be_bytes(),
-            rkyv::to_bytes::<rkyv::rancor::Error>(new_heads)?,
-        )?;
+        database
+            .put_cf(
+                cf,
+                self.id.0.to_native().to_be_bytes(),
+                rkyv::to_bytes::<rkyv::rancor::Error>(new_heads)?,
+            )
+            .context(WriteFailed)?;
 
         Ok(())
     }

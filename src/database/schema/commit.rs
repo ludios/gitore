@@ -9,7 +9,7 @@ use tracing::debug;
 use yoke::{Yoke, Yokeable};
 
 use crate::database::schema::{
-    Yoked,
+    WriteFailed, Yoked,
     prefixes::{COMMIT_COUNT_FAMILY, COMMIT_FAMILY, prefix_delete_range_end},
     repository::RepositoryId,
 };
@@ -108,13 +108,16 @@ impl CommitTree {
             .cf_handle(COMMIT_FAMILY)
             .context("commit column family missing")?;
         self.db
-            .delete_range_cf(commit_cf, self.prefix.as_ref(), to.as_ref())?;
+            .delete_range_cf(commit_cf, self.prefix.as_ref(), to.as_ref())
+            .context(WriteFailed)?;
 
         let commit_count_cf = self
             .db
             .cf_handle(COMMIT_COUNT_FAMILY)
             .context("missing column family")?;
-        self.db.delete_cf(commit_count_cf, &self.prefix)?;
+        self.db
+            .delete_cf(commit_count_cf, &self.prefix)
+            .context(WriteFailed)?;
 
         Ok(())
     }
