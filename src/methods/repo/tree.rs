@@ -55,11 +55,11 @@ impl Display for UriQuery {
 }
 
 impl UriQuery {
-    /// Returns this query with `sidebar=true` added, for a link inside the sidebar.
-    pub fn in_sidebar(&self) -> String {
+    /// Returns this query with `parameter` (such as `raw=true`) added.
+    pub fn with(&self, parameter: &str) -> String {
         let query = self.to_string();
         let separator = if query.is_empty() { '?' } else { '&' };
-        format!("{query}{separator}sidebar=true")
+        format!("{query}{separator}{parameter}")
     }
 }
 

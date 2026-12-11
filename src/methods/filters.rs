@@ -41,14 +41,6 @@ pub fn query_value(value: &str) -> impl Display + '_ {
     utf8_percent_encode(value, QUERY_VALUE)
 }
 
-pub fn branch_query(branch: Option<&str>) -> String {
-    if let Some(b) = branch {
-        format!("?h={}", query_value(b))
-    } else {
-        String::new()
-    }
-}
-
 #[askama::filter_fn]
 pub fn timeago(s: impl Into<Timestamp>, _: &dyn askama::Values) -> askama::Result<String> {
     let timestamp = s.into();
