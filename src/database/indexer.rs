@@ -11,7 +11,7 @@ use anyhow::Context;
 use gix::{Reference, actor::SignatureRef, bstr::ByteSlice, object::Kind, refs::Category};
 
 use itertools::{Either, Itertools};
-use rocksdb::WriteBatch;
+use rocksdb::{FlushOptions, WriteBatch};
 use time::{OffsetDateTime, UtcOffset};
 use tracing::{error, info, info_span, instrument, trace, warn};
 
@@ -19,6 +19,7 @@ use crate::{
     IndexStatus,
     database::schema::{
         commit::Commit,
+        prefixes::FAMILIES,
         repository::{ArchivedRepository, Repository, RepositoryId},
         tag::{Tag, TagTree},
     },
@@ -61,7 +62,15 @@ pub fn run(
 
     info!("Flushing to disk");
     index_status.begin_phase("flushing", 0);
-    db.flush().context("Failed to flush database to disk")?;
+
+    // The indexer writes without a write-ahead log, so whatever isn't flushed is lost when the
+    // process ends. `DB::flush` would flush only the default column family.
+    let mut families = Vec::new();
+    for name in FAMILIES {
+        families.push(db.cf_handle(name).context("column family missing")?);
+    }
+    db.flush_cfs_opt(&families, &FlushOptions::default())
+        .context("Failed to flush database to disk")?;
 
     info!("Finished index update");
     Ok(())
@@ -669,7 +678,9 @@ mod tests {
     use super::{end_pass_on_database_error, run};
     use crate::{
         IndexStatus,
-        database::schema::{commit::CommitTree, repository::Repository},
+        database::schema::{
+            commit::CommitTree, prefixes::COMMIT_FAMILY, repository::Repository,
+        },
         open_db,
     };
 
@@ -722,6 +733,13 @@ mod tests {
         let indexed = Repository::open(&db, "one.git").unwrap().unwrap();
         let commits: CommitTree = indexed.get().commit_tree(db.clone(), "refs/heads/main");
         assert_eq!(commits.len().unwrap(), 1);
+        let flushed = db.live_files().unwrap();
+        assert!(
+            flushed
+                .iter()
+                .any(|file| file.column_family_name == COMMIT_FAMILY),
+            "the pass ends with the commits on disk"
+        );
         drop(indexed);
         drop(commits);
         drop(db);

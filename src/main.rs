@@ -392,6 +392,10 @@ fn open_db(path: &Path) -> Result<Arc<rocksdb::DB>, anyhow::Error> {
         db_options.create_missing_column_families(true);
         db_options.create_if_missing(true);
         db_options.set_max_open_files(MAX_OPEN_SST_FILES);
+        // The indexer writes without a write-ahead log. This makes a flush write all the column
+        // families or none, so that after a crash a branch's commit count still matches its
+        // commits.
+        db_options.set_atomic_flush(true);
 
         let mut commit_family_options = Options::default();
         commit_family_options.set_prefix_extractor(SliceTransform::create(
