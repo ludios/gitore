@@ -168,8 +168,10 @@ impl Git {
 /// A submodule, as a directory lists it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Submodule {
-    /// The URL that the root directory's `.gitmodules` gives for the submodule, over HTTPS if it
-    /// is a git or SSH URL. `None` if `.gitmodules` doesn't give a URL that is safe to link to.
+    /// The URL that the root directory's `.gitmodules` gives for the submodule. For a git or SSH
+    /// URL, this is instead the HTTPS URL with the same host and path, which is a guess at where
+    /// a web page for the submodule is. `None` if `.gitmodules` doesn't give a URL that is safe
+    /// to link to.
     pub url: Option<String>,
     /// The commit of the submodule's repository that the directory pins.
     pub oid: ObjectId,
@@ -214,7 +216,15 @@ fn submodule_url(modules: &gix::submodule::File, path: &BStr) -> Option<String> 
     let name = modules.name_by_path(path).ok()??;
     let mut url = modules.url(name).ok()?;
     if matches!(url.scheme, Scheme::Git | Scheme::Ssh) {
+        // The user and the port are those of the other protocol, and the path of an
+        // scp-like `host:path` URL lacks the slash that separates it from the host.
         url.scheme = Scheme::Https;
+        url.user = None;
+        url.password = None;
+        url.port = None;
+        if !url.path.starts_with(b"/") {
+            url.path.insert(0, b'/');
+        }
     }
 
     let url = url.to_string();
@@ -272,10 +282,10 @@ fn tree_path(root: gix::Tree<'_>, path: &Path) -> Result<TreePath> {
 
     let mut modules = None;
     if let Some(entry) = root.find_entry(".gitmodules") {
-        if entry.mode().is_blob() {
-            // An invalid .gitmodules only costs the submodules their links.
+        // A .gitmodules that is unreadable or invalid only costs the submodules their links.
+        if let Ok(blob) = entry.object() {
             let config = gix::config::File::default();
-            modules = gix::submodule::File::from_bytes(&entry.object()?.data, None, &config).ok();
+            modules = gix::submodule::File::from_bytes(&blob.data, None, &config).ok();
         }
     }
 
@@ -1672,13 +1682,16 @@ mod tests {
         fs::write(
             repo_dir.path.join(".gitmodules"),
             concat!(
-                "[submodule \"ssh\"]\n\tpath = vendor/ssh\n\turl = ssh://git@example.com/ssh.git\n",
+                "[submodule \"ssh\"]\n\tpath = vendor/ssh\n\turl = ssh://git@example.com:2222/ssh.git\n",
+                "[submodule \"scp\"]\n\tpath = vendor/scp\n\turl = git@example.com:team/scp.git\n",
+                "[submodule \"https\"]\n\tpath = vendor/https\n\turl = https://example.com/https.git\n",
                 "[submodule \"file\"]\n\tpath = vendor/file\n\turl = file:///srv/file.git\n",
             ),
         )
         .unwrap();
         git(&repo_dir.path, &["add", ".gitmodules"]);
-        for path in ["vendor/ssh", "vendor/file", "vendor/unlisted"] {
+        for path in ["ssh", "scp", "https", "file", "unlisted"] {
+            let path = format!("vendor/{path}");
             let cacheinfo = format!("160000,{pinned},{path}");
             git(
                 &repo_dir.path,
@@ -1703,7 +1716,9 @@ mod tests {
             urls,
             [
                 ("file", None),
-                ("ssh", Some("https://git@example.com/ssh.git")),
+                ("https", Some("https://example.com/https.git")),
+                ("scp", Some("https://example.com/team/scp.git")),
+                ("ssh", Some("https://example.com/ssh.git")),
                 ("unlisted", None),
             ]
         );
