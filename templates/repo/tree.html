@@ -9,7 +9,7 @@
 {% endblock %}
 
 {% block content %}
-{{ sidebar_toggle::sidebar_toggle("Open file browser") }}
+{{ sidebar_toggle::sidebar_toggle("Open file browser", query.sidebar) }}
 <div class="two-col">
   <div class="sidebar">
       {{ FileTree::new(levels, &self.repo, Default::default(), query, repo_path).render()?|safe }}
@@ -33,11 +33,11 @@
           {% match entry.kind -%}
           {%- when TreeEntryKind::Directory -%}
           <td>
-            <pre><a class="nested-tree" href="/{{ repo.display() }}/tree/{{ self.entry_path(entry.name) }}{{ query }}">{{ entry.name }}</a></pre>
+            <pre><a class="nested-tree" href="/{{ repo.display() }}/tree/{{ self.entry_path(entry.name)|urlencode }}{{ query }}">{{ entry.name }}</a></pre>
           </td>
           {%- when TreeEntryKind::File -%}
           <td>
-            <pre><a href="/{{ repo.display() }}/tree/{{ self.entry_path(entry.name) }}{{ query }}">{{ entry.name }}</a></pre>
+            <pre><a href="/{{ repo.display() }}/tree/{{ self.entry_path(entry.name)|urlencode }}{{ query }}">{{ entry.name }}</a></pre>
           </td>
           {%- when TreeEntryKind::Submodule with (submodule) -%}
           <td>

@@ -26,6 +26,10 @@ pub struct UriQuery {
     raw: bool,
     #[serde(rename = "h")]
     branch: Option<Arc<str>>,
+    /// Whether the page starts with the sidebar open. The links inside the sidebar ask for this,
+    /// so that the sidebar stays open while the reader moves through it.
+    #[serde(default)]
+    sidebar: bool,
 }
 
 impl Display for UriQuery {
@@ -42,6 +46,15 @@ impl Display for UriQuery {
         }
 
         Ok(())
+    }
+}
+
+impl UriQuery {
+    /// Returns this query with `sidebar=true` added, for a link inside the sidebar.
+    pub fn in_sidebar(&self) -> String {
+        let query = self.to_string();
+        let separator = if query.is_empty() { '?' } else { '&' };
+        format!("{query}{separator}sidebar=true")
     }
 }
 

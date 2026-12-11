@@ -1,6 +1,7 @@
-{%- macro sidebar_toggle(screenreader_text) -%}
+{#- `open` is whether the sidebar starts open. -#}
+{%- macro sidebar_toggle(screenreader_text, open) -%}
 <label class="sidebar-toggle">
-    <input type="checkbox">
+    <input type="checkbox"{% if open %} checked{% endif %}>
     <span></span>
     <span></span>
     <span></span>
