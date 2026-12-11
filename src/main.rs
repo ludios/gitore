@@ -379,6 +379,11 @@ async fn main() -> Result<(), anyhow::Error> {
     }
 }
 
+/// The number of SST files that RocksDB may keep open at once. Without a limit, RocksDB keeps
+/// every SST file of the database open, and a process may have only 1024 open files by default.
+/// Once RocksDB can't open an SST file that it has just written, it fails every later write.
+const MAX_OPEN_SST_FILES: i32 = 256;
+
 /// Opens the database in the directory `path`, creating it if it doesn't exist. If the database
 /// was written with another schema version, deletes all of its contents first.
 fn open_db(path: &Path) -> Result<Arc<rocksdb::DB>, anyhow::Error> {
@@ -386,6 +391,7 @@ fn open_db(path: &Path) -> Result<Arc<rocksdb::DB>, anyhow::Error> {
         let mut db_options = Options::default();
         db_options.create_missing_column_families(true);
         db_options.create_if_missing(true);
+        db_options.set_max_open_files(MAX_OPEN_SST_FILES);
 
         let mut commit_family_options = Options::default();
         commit_family_options.set_prefix_extractor(SliceTransform::create(
