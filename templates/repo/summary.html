@@ -10,7 +10,7 @@
     {%- if refs.heads.len() > 10 -%}
     <tbody>
     <tr class="no-background">
-        <td><a href="/{{ repo.display() }}/refs" class="no-style">[...]</a></td>
+        <td><a href="/{{ repo.display()|urlencode }}/refs" class="no-style">[...]</a></td>
         <td></td>
         <td></td>
         <td></td>
@@ -32,7 +32,7 @@
         {%- if refs.tags.len() > 10 -%}
         <tbody>
         <tr class="no-background">
-            <td><a href="/{{ repo.display() }}/refs" class="no-style">[...]</a></td>
+            <td><a href="/{{ repo.display()|urlencode }}/refs" class="no-style">[...]</a></td>
             <td></td>
             <td></td>
             <td></td>
@@ -54,7 +54,7 @@
     {% if commit_list.len() > 10 %}
     <tbody>
     <tr class="no-background">
-        <td><a href="/{{ repo.display() }}/log" class="no-style">[...]</a></td>
+        <td><a href="/{{ repo.display()|urlencode }}/log" class="no-style">[...]</a></td>
         <td></td>
         <td></td>
         <td></td>
@@ -78,8 +78,8 @@
     </tr>
     <tr>
         <td colspan="4">
-            <a rel="vcs-git" href="/{{ repo.display() }}" title="{{ repo.display() }} Git repository">
-                https://{{ host }}/{{ repo.display() }}
+            <a rel="vcs-git" href="/{{ repo.display()|urlencode }}" title="{{ repo.display() }} Git repository">
+                https://{{ host }}/{{ repo.display()|urlencode }}
             </a>
         </td>
     </tr>

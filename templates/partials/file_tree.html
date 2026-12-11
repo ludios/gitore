@@ -3,7 +3,7 @@
 	{% match entry.kind -%}
     {% when TreeEntryKind::File -%}
     <div class="dropdown-label">
-        <a class="link{% if self.is_on_path(entry.name) %} selected{% endif %}" href="/{{ base.display() }}/tree{{ path_stack|urlencode }}/{{ entry.name|urlencode }}{{ query.in_sidebar() }}">📄 {{ entry.name }}</a>
+        <a class="link{% if self.is_on_path(entry.name) %} selected{% endif %}" href="/{{ base.display()|urlencode }}/tree{{ path_stack|urlencode }}/{{ entry.name|urlencode }}{{ query.in_sidebar() }}">📄 {{ entry.name }}</a>
     </div>
 
     {% when TreeEntryKind::Submodule with (submodule) -%}
@@ -23,7 +23,7 @@
             <div class="dropdown-toggle"><span>›</span></div>
             <span class="sr-only">Toggle directory</span>
         </label>
-        <a class="link" href="/{{ base.display() }}/tree{{ path_stack|urlencode }}/{{ entry.name|urlencode }}{{ query.in_sidebar() }}">📁 {{ entry.name }}</a>
+        <a class="link" href="/{{ base.display()|urlencode }}/tree{{ path_stack|urlencode }}/{{ entry.name|urlencode }}{{ query.in_sidebar() }}">📁 {{ entry.name }}</a>
     </div>
 
     <div class="dropdown-content">
@@ -32,8 +32,8 @@
     {% else -%}
     {#- The page doesn't have this directory's entries, so opening it loads its page. -#}
     <div class="dropdown-label">
-        <a class="dropdown-toggle" href="/{{ base.display() }}/tree{{ path_stack|urlencode }}/{{ entry.name|urlencode }}{{ query.in_sidebar() }}" aria-hidden="true" tabindex="-1"><span>›</span></a>
-        <a class="link" href="/{{ base.display() }}/tree{{ path_stack|urlencode }}/{{ entry.name|urlencode }}{{ query.in_sidebar() }}">📁 {{ entry.name }}</a>
+        <a class="dropdown-toggle" href="/{{ base.display()|urlencode }}/tree{{ path_stack|urlencode }}/{{ entry.name|urlencode }}{{ query.in_sidebar() }}" aria-hidden="true" tabindex="-1"><span>›</span></a>
+        <a class="link" href="/{{ base.display()|urlencode }}/tree{{ path_stack|urlencode }}/{{ entry.name|urlencode }}{{ query.in_sidebar() }}">📁 {{ entry.name }}</a>
     </div>
     {% endif -%}
 	{% endmatch -%}

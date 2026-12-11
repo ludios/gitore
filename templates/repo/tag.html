@@ -25,7 +25,7 @@
             <td>
                 {% match tagged_object %}
                     {% when crate::git::TaggedObject::Commit with (commit) %}
-                        <a href="/{{ repo.display() }}/commit?id={{ commit }}{{ link::maybe_branch_suffix(branch) }}">commit {{ commit|truncate(10) }}...</a>
+                        <a href="/{{ repo.display()|urlencode }}/commit?id={{ commit }}{{ link::maybe_branch_suffix(branch) }}">commit {{ commit|truncate(10) }}...</a>
                     {% when crate::git::TaggedObject::Tree with (tree) %}
                         tree {{ tree }}
                 {% endmatch %}
@@ -35,7 +35,7 @@
     <tr>
         <th>download</th>
         <td colspan="2">
-            <pre><a href="/{{ repo.display() }}/snapshot?h={{ tag.get().name|urlencode }}">{{ tag.get().name }}.tar.gz</a></pre>
+            <pre><a href="/{{ repo.display()|urlencode }}/snapshot?h={{ tag.get().name|urlencode }}">{{ tag.get().name }}.tar.gz</a></pre>
         </td>
     </tr>
     </tbody>

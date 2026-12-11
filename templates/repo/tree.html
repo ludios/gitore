@@ -33,11 +33,11 @@
           {% match entry.kind -%}
           {%- when TreeEntryKind::Directory -%}
           <td>
-            <pre><a class="nested-tree" href="/{{ repo.display() }}/tree/{{ self.entry_path(entry.name)|urlencode }}{{ query }}">{{ entry.name }}</a></pre>
+            <pre><a class="nested-tree" href="/{{ repo.display()|urlencode }}/tree/{{ self.entry_path(entry.name)|urlencode }}{{ query }}">{{ entry.name }}</a></pre>
           </td>
           {%- when TreeEntryKind::File -%}
           <td>
-            <pre><a href="/{{ repo.display() }}/tree/{{ self.entry_path(entry.name)|urlencode }}{{ query }}">{{ entry.name }}</a></pre>
+            <pre><a href="/{{ repo.display()|urlencode }}/tree/{{ self.entry_path(entry.name)|urlencode }}{{ query }}">{{ entry.name }}</a></pre>
           </td>
           {%- when TreeEntryKind::Submodule with (submodule) -%}
           <td>

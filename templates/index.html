@@ -22,12 +22,12 @@
             {% set repository = repository.1.get() %}
             <tr class="{% if !path.is_empty() %}has-parent{% endif %}">
                 <td>
-                    <a href="/{% if !path.is_empty() %}{{ path }}/{% endif %}{{ repository.name }}">
+                    <a href="/{% if !path.is_empty() %}{{ path|urlencode }}/{% endif %}{{ repository.name|urlencode }}">
                         {{- repository.name -}}
                     </a>
                 </td>
                 <td>
-                    <a href="/{% if !path.is_empty() %}{{ path }}/{% endif %}{{ repository.name }}">
+                    <a href="/{% if !path.is_empty() %}{{ path|urlencode }}/{% endif %}{{ repository.name|urlencode }}">
                         {%- if let Some(description) = repository.description.as_ref() -%}
                             {{- description -}}
                         {%- else -%}
@@ -36,14 +36,14 @@
                     </a>
                 </td>
                 <td>
-                    <a href="/{% if !path.is_empty() %}{{ path }}/{% endif %}{{ repository.name }}">
+                    <a href="/{% if !path.is_empty() %}{{ path|urlencode }}/{% endif %}{{ repository.name|urlencode }}">
                         {%- if let Some(owner) = repository.owner.as_ref() -%}
                             {{- owner -}}
                         {%- endif -%}
                     </a>
                 </td>
                 <td>
-                    <a href="/{% if !path.is_empty() %}{{ path }}/{% endif %}{{ repository.name }}">
+                    <a href="/{% if !path.is_empty() %}{{ path|urlencode }}/{% endif %}{{ repository.name|urlencode }}">
                         <time datetime="{{ repository.last_modified|format_time }}" title="{{ repository.last_modified|format_time }}">
                             {{- repository.last_modified|timeago -}}
                         </time>
