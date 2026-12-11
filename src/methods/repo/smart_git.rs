@@ -1,4 +1,4 @@
-use std::{io, io::ErrorKind, path::Path, process::Stdio, str::FromStr};
+use std::{io, io::ErrorKind, process::Stdio, str::FromStr};
 
 use anyhow::{Context, anyhow};
 use axum::{
@@ -24,20 +24,18 @@ use tracing::{Instrument, debug, error, info_span, warn};
 
 use crate::{
     StatusCode,
-    methods::repo::{Repository, RepositoryPath, Result},
+    methods::repo::{RepositoryPath, Result, SmartGitPath},
 };
 
 #[allow(clippy::unused_async)]
 pub async fn handle(
     Extension(RepositoryPath(repository_path)): Extension<RepositoryPath>,
-    Extension(Repository(repository)): Extension<Repository>,
+    Extension(SmartGitPath(path_info)): Extension<SmartGitPath>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     body: Body,
 ) -> Result<impl IntoResponse> {
-    let path = extract_path(&uri, &repository)?;
-
     let mut command = Command::new("git");
 
     for (header, env) in [
@@ -52,7 +50,7 @@ pub async fn handle(
     let mut child = command
         .arg("http-backend")
         .env("REQUEST_METHOD", method.as_str())
-        .env("PATH_INFO", path)
+        .env("PATH_INFO", path_info)
         .env("GIT_PROJECT_ROOT", repository_path)
         .env("QUERY_STRING", uri.query().unwrap_or(""))
         .stdin(Stdio::piped())
@@ -165,18 +163,6 @@ fn extract_header(input: &HeaderMap, output: &mut Command, header: &str, env: &s
     }
 
     Ok(())
-}
-
-/// Extract the path from the URL to determine the repository path.
-fn extract_path<'a>(uri: &'a Uri, repository: &Path) -> Result<&'a str> {
-    let path = uri.path();
-    let path = path.strip_prefix('/').unwrap_or(path);
-
-    if let Some(prefix) = repository.as_os_str().to_str() {
-        Ok(path.strip_prefix(prefix).unwrap_or(path))
-    } else {
-        Err(anyhow::Error::msg("Repository name contains invalid bytes").into())
-    }
 }
 
 // Intercept headers from the spawned `git http-backend` CGI and rewrite them to

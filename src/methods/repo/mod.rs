@@ -13,7 +13,7 @@ use std::{
     collections::BTreeMap,
     ops::Deref,
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock},
+    sync::Arc,
 };
 
 use axum::{
@@ -22,7 +22,6 @@ use axum::{
     http::{Request, StatusCode},
     response::{IntoResponse, Response},
 };
-use path_clean::PathClean;
 use percent_encoding::percent_decode_str;
 
 use self::{
@@ -44,6 +43,94 @@ use crate::database::schema::{
 
 pub const DEFAULT_BRANCHES: [&str; 2] = ["refs/heads/master", "refs/heads/main"];
 
+/// How many leading segments of a request's path are tried as a repository's path. This bounds
+/// the lookups for a long path; a repository nested deeper than this in the scan path can't be
+/// served.
+const MAX_REPOSITORY_DEPTH: usize = 16;
+
+/// Splits a request's path at its slashes and percent-decodes each segment, leaving out empty
+/// segments and ".".
+///
+/// Returns `None` if a segment doesn't decode to UTF-8, or decodes to ".." or to a name with a
+/// slash: neither a repository nor a tree entry has such a name.
+fn path_segments(path: &str) -> Option<Vec<String>> {
+    let mut segments = Vec::new();
+    for segment in path.split('/') {
+        let segment = percent_decode_str(segment).decode_utf8().ok()?;
+        if segment == ".." || segment.contains('/') {
+            return None;
+        }
+        if !segment.is_empty() && segment != "." {
+            segments.push(segment.into_owned());
+        }
+    }
+    Some(segments)
+}
+
+/// Finds the repository that a request's path is in: the fewest leading `segments` that make up
+/// a path that `is_repository` accepts, which takes a path relative to the scan path.
+///
+/// Returns the repository's path, and the segments after it (which name the page). Returns `None`
+/// if no repository's path is made up of leading segments.
+fn split_at_repository(
+    segments: &[String],
+    is_repository: impl Fn(&Path) -> bool,
+) -> Option<(PathBuf, &[String])> {
+    let mut repository = PathBuf::new();
+    for (count, segment) in segments.iter().take(MAX_REPOSITORY_DEPTH).enumerate() {
+        repository.push(segment);
+        if is_repository(&repository) {
+            return Some((repository, &segments[count + 1..]));
+        }
+    }
+    None
+}
+
+/// Returns the page that `page` (the segments of a request's path after the repository's path)
+/// names, and for the tree page, the path inside the tree (`None` for the root directory).
+/// Returns `None` if `page` doesn't name a page.
+fn parse_page(page: &[String]) -> Option<(HandlerAction, Option<PathBuf>)> {
+    let action = match page {
+        [] => HandlerAction::Summary,
+        [tree, child @ ..] if tree == "tree" => {
+            let child_path = (!child.is_empty()).then(|| child.iter().collect());
+            return Some((HandlerAction::Tree, child_path));
+        }
+        [info, refs] if info == "info" && refs == "refs" => HandlerAction::SmartGit("/info/refs"),
+        [name] => match name.as_str() {
+            "about" => HandlerAction::About,
+            "git-upload-pack" => HandlerAction::SmartGit("/git-upload-pack"),
+            "refs" => HandlerAction::Refs,
+            "log" => HandlerAction::Log,
+            "commit" => HandlerAction::Commit,
+            "diff" => HandlerAction::Diff,
+            "patch" => HandlerAction::Patch,
+            "tag" => HandlerAction::Tag,
+            "snapshot" => HandlerAction::Snapshot,
+            "summary" => HandlerAction::Summary,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some((action, None))
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum HandlerAction {
+    About,
+    /// `git http-backend`, with the path that it takes as `PATH_INFO`.
+    SmartGit(&'static str),
+    Refs,
+    Log,
+    Tree,
+    Commit,
+    Diff,
+    Patch,
+    Tag,
+    Snapshot,
+    Summary,
+}
+
 // this is some wicked, wicked abuse of axum right here...
 #[allow(clippy::trait_duplication_in_bounds)] // clippy seems a bit.. lost
 pub async fn service(mut request: Request<Body>) -> Response {
@@ -51,48 +138,35 @@ pub async fn service(mut request: Request<Body>) -> Response {
         .extensions()
         .get::<Arc<PathBuf>>()
         .expect("scan_path missing");
-
-    // Decode before cleaning, so that an encoded ".." can't escape scan_path.
-    let Ok(decoded) = percent_decode_str(request.uri().path()).decode_utf8() else {
-        return InvalidRequest.into_response();
-    };
-    let ParsedUri {
-        uri,
-        child_path,
-        action,
-    } = parse_uri(decoded.trim_matches('/'));
-
-    let uri = Path::new(uri).clean();
-
-    // Reject paths that escape scan_path via parent directory components.
-    // path_clean resolves embedded ".." (e.g., "foo/../bar" -> "bar"),
-    // so any remaining ParentDir components are unresolvable upward traversal.
-    if uri
-        .components()
-        .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        return RepositoryNotFound.into_response();
-    }
-
-    let path = scan_path.join(&uri);
-
     let db = request
         .extensions()
         .get::<Arc<rocksdb::DB>>()
         .expect("db extension missing");
-    if path.as_os_str().is_empty()
-        || !crate::database::schema::repository::Repository::exists(db, &uri).unwrap_or_default()
-    {
+
+    let Some(segments) = path_segments(request.uri().path()) else {
+        return InvalidRequest.into_response();
+    };
+    let is_repository = |path: &Path| {
+        crate::database::schema::repository::Repository::exists(db, path).unwrap_or_default()
+    };
+    let Some((repository, page)) = split_at_repository(&segments, is_repository) else {
         return RepositoryNotFound.into_response();
-    }
+    };
+    let Some((action, child_path)) = parse_page(page) else {
+        return InvalidRequest.into_response();
+    };
+    let path = scan_path.join(&repository);
 
     request.extensions_mut().insert(ChildPath(child_path));
-    request.extensions_mut().insert(Repository(uri));
+    request.extensions_mut().insert(Repository(repository));
     request.extensions_mut().insert(RepositoryPath(path));
 
     match action {
         HandlerAction::About => handle_about.call(request, None::<()>).await,
-        HandlerAction::SmartGit => handle_smart_git.call(request, None::<()>).await,
+        HandlerAction::SmartGit(path_info) => {
+            request.extensions_mut().insert(SmartGitPath(path_info));
+            handle_smart_git.call(request, None::<()>).await
+        }
         HandlerAction::Refs => handle_refs.call(request, None::<()>).await,
         HandlerAction::Log => handle_log.call(request, None::<()>).await,
         HandlerAction::Tree => handle_tree.call(request, None::<()>).await,
@@ -103,80 +177,6 @@ pub async fn service(mut request: Request<Body>) -> Response {
         HandlerAction::Snapshot => handle_snapshot.call(request, None::<()>).await,
         HandlerAction::Summary => handle_summary.call(request, None::<()>).await,
     }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct ParsedUri<'a> {
-    action: HandlerAction,
-    uri: &'a str,
-    child_path: Option<PathBuf>,
-}
-
-/// Splits a request's path into the repository's path, the page, and the path inside the tree.
-///
-/// `uri` is the decoded path, without its leading and trailing slashes. A path that names
-/// neither a page nor the tree is a repository's summary page.
-fn parse_uri(uri: &str) -> ParsedUri<'_> {
-    static TREE_FINDER: LazyLock<memchr::memmem::Finder> =
-        LazyLock::new(|| memchr::memmem::Finder::new(b"/tree/"));
-
-    // Look for the tree first, because a path inside the tree can end in a page's name.
-    if let Some(idx) = TREE_FINDER.find(uri.as_bytes()) {
-        return ParsedUri {
-            action: HandlerAction::Tree,
-            uri: &uri[..idx],
-            child_path: Some(Path::new(&uri[idx + "/tree/".len()..]).clean()),
-        };
-    }
-
-    let Some((repository, page)) = uri.rsplit_once('/') else {
-        return ParsedUri {
-            action: HandlerAction::Summary,
-            uri,
-            child_path: None,
-        };
-    };
-    let (repository, action) = match page {
-        "about" => (repository, HandlerAction::About),
-        "git-upload-pack" => (repository, HandlerAction::SmartGit),
-        "refs" => {
-            if let Some(repository) = repository.strip_suffix("/info") {
-                (repository, HandlerAction::SmartGit)
-            } else {
-                (repository, HandlerAction::Refs)
-            }
-        }
-        "log" => (repository, HandlerAction::Log),
-        "tree" => (repository, HandlerAction::Tree),
-        "commit" => (repository, HandlerAction::Commit),
-        "diff" => (repository, HandlerAction::Diff),
-        "patch" => (repository, HandlerAction::Patch),
-        "tag" => (repository, HandlerAction::Tag),
-        "snapshot" => (repository, HandlerAction::Snapshot),
-        "summary" => (repository, HandlerAction::Summary),
-        _ => (uri, HandlerAction::Summary),
-    };
-
-    ParsedUri {
-        action,
-        uri: repository,
-        child_path: None,
-    }
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum HandlerAction {
-    About,
-    SmartGit,
-    Refs,
-    Log,
-    Tree,
-    Commit,
-    Diff,
-    Patch,
-    Tag,
-    Snapshot,
-    Summary,
 }
 
 #[derive(Clone)]
@@ -195,6 +195,10 @@ pub struct RepositoryPath(pub PathBuf);
 
 #[derive(Clone)]
 pub struct ChildPath(pub Option<PathBuf>);
+
+/// The path that `git http-backend` takes as `PATH_INFO`, such as "/info/refs".
+#[derive(Clone)]
+pub struct SmartGitPath(pub &'static str);
 
 impl Deref for RepositoryPath {
     type Target = Path;
@@ -272,43 +276,110 @@ pub struct Refs {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
-    use super::{
-        HandlerAction::{self, Log, Refs, SmartGit, Summary, Tree},
-        ParsedUri, parse_uri,
+    use std::{
+        cell::Cell,
+        path::{Path, PathBuf},
     };
 
-    /// Returns a `ParsedUri` for the page `action` of the repository `uri`, with the path
-    /// `child_path` inside the tree.
-    fn parsed<'a>(action: HandlerAction, uri: &'a str, child_path: Option<&str>) -> ParsedUri<'a> {
-        ParsedUri {
-            action,
-            uri,
-            child_path: child_path.map(PathBuf::from),
-        }
+    use super::{
+        HandlerAction::{self, *},
+        MAX_REPOSITORY_DEPTH, parse_page, path_segments, split_at_repository,
+    };
+
+    /// Returns the repository, the page and the path inside the tree that the request's path
+    /// `path` names, given the repositories `repositories`.
+    fn parse(
+        path: &str,
+        repositories: &[&str],
+    ) -> Option<(PathBuf, HandlerAction, Option<PathBuf>)> {
+        let segments = path_segments(path)?;
+        let is_repository = |path: &Path| repositories.iter().any(|r| Path::new(r) == path);
+        let (repository, page) = split_at_repository(&segments, is_repository)?;
+        let (action, child_path) = parse_page(page)?;
+        Some((repository, action, child_path))
     }
 
     #[test]
-    fn parse_uri_finds_the_page() {
+    fn finds_each_page() {
         let cases = [
-            ("repo.git", Summary, "repo.git"),
-            ("group/repo.git", Summary, "group/repo.git"),
-            ("group/repo.git/log", Log, "group/repo.git"),
-            ("repo.git/refs", Refs, "repo.git"),
-            ("repo.git/info/refs", SmartGit, "repo.git"),
-            ("repo.git/tree", Tree, "repo.git"),
+            ("/repo.git", Summary),
+            ("/repo.git/", Summary),
+            ("/repo.git/summary", Summary),
+            ("/repo.git/about", About),
+            ("/repo.git/refs", Refs),
+            ("/repo.git/log/", Log),
+            ("/repo.git/tree", Tree),
+            ("/repo.git/commit", Commit),
+            ("/repo.git/diff", Diff),
+            ("/repo.git/patch", Patch),
+            ("/repo.git/tag", Tag),
+            ("/repo.git/snapshot", Snapshot),
+            ("/repo.git/info/refs", SmartGit("/info/refs")),
+            ("/repo.git/git-upload-pack", SmartGit("/git-upload-pack")),
         ];
-        for (uri, action, repository) in cases {
-            assert_eq!(parse_uri(uri), parsed(action, repository, None), "{uri}");
+        for (path, action) in cases {
+            let expected = Some((PathBuf::from("repo.git"), action, None));
+            assert_eq!(parse(path, &["repo.git"]), expected, "{path}");
+        }
+        assert_eq!(parse("/repo.git/nope", &["repo.git"]), None);
+        assert_eq!(parse("/repo.git/info", &["repo.git"]), None);
+    }
+
+    #[test]
+    fn takes_a_page_name_inside_the_tree_as_a_path() {
+        for child in ["src/log", "info/refs", "a/tree/b"] {
+            let path = format!("/repo.git/tree/{child}");
+            let expected = Some((PathBuf::from("repo.git"), Tree, Some(PathBuf::from(child))));
+            assert_eq!(parse(&path, &["repo.git"]), expected);
         }
     }
 
     #[test]
-    fn parse_uri_takes_a_page_name_inside_the_tree_as_a_path() {
-        for path in ["src/log", "info/refs", "a/tree/b"] {
-            let uri = format!("repo.git/tree/{path}");
-            assert_eq!(parse_uri(&uri), parsed(Tree, "repo.git", Some(path)));
+    fn finds_a_repository_whose_path_has_a_page_name() {
+        let repositories = ["g/tree/r.git", "g/log"];
+        let cases = [
+            ("/g/tree/r.git", "g/tree/r.git", Summary, None),
+            ("/g/tree/r.git/log", "g/tree/r.git", Log, None),
+            ("/g/tree/r.git/tree/x", "g/tree/r.git", Tree, Some("x")),
+            ("/g/log", "g/log", Summary, None),
+            ("/g/log/log", "g/log", Log, None),
+        ];
+        for (path, repository, action, child) in cases {
+            let expected = Some((repository.into(), action, child.map(PathBuf::from)));
+            assert_eq!(parse(path, &repositories), expected, "{path}");
         }
+        assert_eq!(parse("/g", &repositories), None);
+    }
+
+    #[test]
+    fn decodes_each_segment() {
+        let repositories = ["my repo.git", "rate%20limit.git"];
+        let expected = Some(("my repo.git".into(), Tree, Some("a b/ü.txt".into())));
+        let path = "/my%20repo.git/tree/a%20b/%C3%BC.txt";
+        assert_eq!(parse(path, &repositories), expected);
+        let expected = Some(("rate%20limit.git".into(), Summary, None));
+        assert_eq!(parse("/rate%2520limit.git", &repositories), expected);
+        let expected = Some(("my repo.git".into(), Tree, Some("a/b".into())));
+        let path = "/my%20repo.git/tree//a/./b/";
+        assert_eq!(parse(path, &repositories), expected);
+    }
+
+    #[test]
+    fn rejects_a_segment_that_escapes_or_isnt_a_name() {
+        for path in ["/%2E%2E/etc", "/r/../x", "/a%2Fb", "/r/%FF"] {
+            assert_eq!(path_segments(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn looks_for_a_repository_in_the_first_segments_only() {
+        let lookups = Cell::new(0);
+        let segments = vec!["a".to_string(); 1000];
+        let is_repository = |_: &Path| {
+            lookups.set(lookups.get() + 1);
+            false
+        };
+        assert_eq!(split_at_repository(&segments, is_repository), None);
+        assert_eq!(lookups.get(), MAX_REPOSITORY_DEPTH);
     }
 }
